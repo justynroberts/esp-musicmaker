@@ -92,6 +92,23 @@ void test_text_round_trip() {
   TEST_ASSERT_TRUE(fromText(toText(Sequence()), b));
   TEST_ASSERT_EQUAL(0, b.length());
 }
+void test_borrowed_chords() {
+  Sequence q;
+  q.key = {0, false};
+  TEST_ASSERT_TRUE(parseSteps("b7 #4d 1 b3m7", q));
+  TEST_ASSERT_EQUAL_STRING("Bb", chordName(chordOf(q.key, q.steps[0]), q.key).c_str());
+  TEST_ASSERT_EQUAL_STRING("F#dim", chordName(chordOf(q.key, q.steps[1]), q.key).c_str());
+  TEST_ASSERT_EQUAL_STRING("C", chordName(chordOf(q.key, q.steps[2]), q.key).c_str());
+  TEST_ASSERT_EQUAL_STRING("Ebm7", chordName(chordOf(q.key, q.steps[3]), q.key).c_str());
+  Sequence back;
+  TEST_ASSERT_TRUE(fromText(toText(q), back));
+  TEST_ASSERT_EQUAL(-1, back.steps[0].shift);
+  TEST_ASSERT_EQUAL(1, back.steps[1].shift);
+  TEST_ASSERT_EQUAL(0, back.steps[2].shift);
+  TEST_ASSERT_FALSE(parseSteps("b", q));
+  TEST_ASSERT_FALSE(parseSteps("#8", q));
+}
+
 void test_bad_text_is_refused() {
   Sequence q = make("012");
   for (const char* bad : {"", "hello", "chords 1\nkey 12 major\nbpm 100\neighths 4\nsteps 1", "chords 1\nkey 0 major\nbpm 999\neighths 4\nsteps 1",
@@ -274,6 +291,7 @@ int main() {
   RUN_TEST(test_clock_survives_edits_and_stalls);
   RUN_TEST(test_text_round_trip);
   RUN_TEST(test_bad_text_is_refused);
+  RUN_TEST(test_borrowed_chords);
   RUN_TEST(test_presets_are_the_chords_they_claim);
   RUN_TEST(test_midi_bytes);
   RUN_TEST(test_midi_as_played);

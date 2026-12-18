@@ -65,7 +65,7 @@ static std::string patternTrack(const Sequence& q, const char* name, int channel
     Notes sound, strike;
     if (step >= 0) {
       const Step& st = q.steps[step];
-      p.notes(voice(buildChord(q.key, st.degree, st.type, st.exts), st.floor), i, lanes, sound, strike);
+      p.notes(voice(chordOf(q.key, st), st.floor), i, lanes, sound, strike);
     }
     for (int n = 0; n < 128; n++) {
       if (since[n] >= 0 && (!sound[n] || strike[n])) { notes.push_back({uint32_t(since[n]), now, uint8_t(n)}); since[n] = -1; }
@@ -97,7 +97,7 @@ static std::string noteTrack(const Sequence& q, const char* name, int channel, b
     const uint32_t start = i++ * step;
     if (st.kind != PLAY_CHORD) continue;
     while (i < length && q.steps[i].kind == HOLD) i++;
-    const Voicing v = voice(buildChord(q.key, st.degree, st.type, st.exts), st.floor);
+    const Voicing v = voice(chordOf(q.key, st), st.floor);
     if (bass) notes.push_back({start, i * step, v.bass});
     else addChord(notes, v, start, i * step, mode, q.bpm);
   }

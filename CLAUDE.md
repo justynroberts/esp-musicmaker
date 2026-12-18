@@ -66,6 +66,19 @@ shapes) and `chordview` (the animated ring) only draw.
   that the clock has moved on first. The way of playing (`way` in `ui`) is a setting of the board, not part of a song.
 - MIDI files hold plain chords unless the user picks "as played" (strum, arpeggio or pattern) when saving to a card.
 - `uiTick` runs the sequence clock and must come before `playerTick`, so a new step restarts the arpeggio.
+- **Borrowed chords**: a `Step` has a `shift` (-1/+1) that moves its root off the scale (`b7`, `#4` in the notation), and
+  `Chord::spell` makes such roots read Bb rather than A#. Use `chordOf(key, step)`, not `buildChord`, for anything from a step.
+- **Custom pads** (`padSet` in `ui`, saved as `padset`) are steps too, so they move with the key. Holding the display and
+  tapping a pad stores `lastStep` there; tapping again flattens, sharpens, then restores. Holding the display and tapping the
+  type pad resets them all.
+- **Following clock in** (`followClock` in `ui`): each sixth tick from outside places the next sixteenth by setting
+  `seqClock.next`; the clock's own timing is only a fallback 1.5 sixteenths on, with `fired`/`extSixteenths` stopping a
+  double step. `roomFor` uses the predicted tick, and draws nothing between an outside Start and its first tick.
+- **Chain** moves `slot` to the next song with chords each time the loop comes round, unless you picked another song.
+- `synth` effects run after the mix: a small Schroeder reverb, a dotted-eighth echo in PSRAM, the tilt filter and volume.
+  The echo buffer is cleared a slice per block: one `memset` of it takes 6 ms, twice the block.
+- `sensors`: battery on GPIO 8 through a 200k/100k divider (x3), QMI8658 at 0x6B and PCF85063 at 0x51 on `Wire1` (GPIO
+  11/10). `time YYYY MM DD hh mm ss` on the console sets the clock chip; `sensors` prints all three.
 - **Timing depends on drawing staying out of the way.** A full redraw blocks the loop for about 35-45 ms and an animation
   frame about 10 ms, so `uiDraw` waits unless the next step or note is far enough off (`roomFor`).
 - **Never write flash while sound is playing**: it stalls the audio. Settings go through `changed()`, which defers the write
@@ -80,9 +93,14 @@ The firmware runs TinyUSB (`ARDUINO_USB_MODE=0`), so one cable carries a serial 
 bootloader the chip's own USB serial appears instead, as `/dev/cu.usbmodem1101`. The console's `reboot` restarts the
 board, and `console.py`'s `reset` uses it.
 
-- `midiout` sends live MIDI: chords from `player`'s `start`/`stop` on channel 1, drums from `hitDrums` on channel 10 as
-  General MIDI notes, each ended 40 ms later by `midiTick`, and MIDI clock (24 a beat, always running at the current
-  song's tempo) with Start and Stop as songs play. The **midi out** switch on the about screen is stored as `midiOut`.
+- `midiout` sends live MIDI: chords from `player`'s `start`/`stop` on channel 1 (bass on 2 if split), drums from
+  `hitDrums` on channel 10 as General MIDI notes, each ended 40 ms later by `midiTick`, tilt as CC 1, and MIDI clock (24 a
+  beat, always running at the current song's tempo) with Start and Stop as songs play, unless set to follow or off. It
+  reads clock in too. Its switches are on menu > about > settings.
+- `blemidi` is the standard BLE MIDI service through Arduino's BLE library (NimBLE on core 0, beside the audio). Packets go
+  through `ble_gatts_notify_custom` directly, only once the other side has subscribed, and a batch is kept until one is
+  accepted: Arduino's `notify()` drops what the stack has no room for without saying so, which lost most messages.
+  Bluetooth takes 68 KB of heap and, while connected, pushes the worst audio block to about 2.4 ms of 2.9.
 - **USB must never be written from two tasks at once**: it hangs the board's USB for good (no ports, no reboot), which
   took three BOOT-button recoveries to learn. The clock runs from an `esp_timer` so redraws cannot delay it, so all MIDI goes
   through one sender task that writes only while holding `usbLock`. `loop()` holds `usbLock` for everything except

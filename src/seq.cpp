@@ -21,6 +21,8 @@ void Sequence::remove(int i) {
   steps[SEQ_STEPS - 1] = Step();
 }
 
+Chord chordOf(const Key& key, const Step& st) { return buildChord(key, st.degree, st.type, st.exts, st.shift); }
+
 static const char TYPE_LETTERS[] = "admMs";  // indexed by ChordType; AUTO is never written
 static const char EXT_LETTERS[] = "67j9";
 
@@ -35,9 +37,10 @@ bool parseSteps(const char* s, Sequence& q) {
     if (c == '-') st.kind = HOLD;
     else if (c == 'r') st.kind = REST;
     else if (c == '.') st.kind = EMPTY;
-    else if (c >= '1' && c <= '7') {
+    else if ((c >= '1' && c <= '7') || ((c == 'b' || c == '#') && *s >= '1' && *s <= '7')) {
       st.kind = PLAY_CHORD;
-      st.degree = c - '1';
+      if (c == 'b' || c == '#') st.shift = c == 'b' ? -1 : 1;
+      st.degree = (c >= '1' && c <= '7' ? c : *s++) - '1';
       const char* t = *s ? strchr(TYPE_LETTERS + 1, *s) : nullptr;
       if (t) { st.type = ChordType(t - TYPE_LETTERS); s++; }
       for (const char* e; *s && (e = strchr(EXT_LETTERS, *s)); s++) st.exts |= 1 << (e - EXT_LETTERS);
@@ -55,18 +58,20 @@ bool parseSteps(const char* s, Sequence& q) {
   return true;
 }
 
+std::string stepText(const Step& st) {
+  if (st.kind != PLAY_CHORD) return st.kind == HOLD ? "-" : st.kind == REST ? "r" : ".";
+  std::string s;
+  if (st.shift) s += st.shift < 0 ? 'b' : '#';
+  s += char('1' + st.degree);
+  if (st.type != AUTO) s += TYPE_LETTERS[st.type];
+  for (int e = 0; e < 4; e++) if (st.exts >> e & 1) s += EXT_LETTERS[e];
+  return s + '@' + std::to_string(st.floor);
+}
+
 std::string toText(const Sequence& q) {
   std::string s = "chords 1\nkey " + std::to_string(q.key.tonic) + (q.key.minor ? " minor" : " major") +
                   "\nbpm " + std::to_string(q.bpm) + "\neighths " + std::to_string(q.eighths) + "\nsteps";
-  for (int i = 0; i < q.length(); i++) {
-    const Step& st = q.steps[i];
-    s += ' ';
-    if (st.kind != PLAY_CHORD) { s += st.kind == HOLD ? '-' : st.kind == REST ? 'r' : '.'; continue; }
-    s += char('1' + st.degree);
-    if (st.type != AUTO) s += TYPE_LETTERS[st.type];
-    for (int e = 0; e < 4; e++) if (st.exts >> e & 1) s += EXT_LETTERS[e];
-    s += '@' + std::to_string(st.floor);
-  }
+  for (int i = 0; i < q.length(); i++) s += ' ' + stepText(q.steps[i]);
   s += "\n";
   if (q.beat) s += std::string("beat ") + BEAT_LIST[q.beat].name + "\n";
   return s;

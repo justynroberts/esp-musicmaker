@@ -4,6 +4,7 @@
 #include "library.h"
 #include "midiout.h"
 #include "player.h"
+#include "sensors.h"
 #include "synth.h"
 #include "touch.h"
 #include "ui.h"
@@ -12,12 +13,26 @@ static bool touchLog = true;
 
 // Debug console: "t id x y [id x y ...]" fakes the full set of fingers, "t" alone lifts them,
 // "shot" dumps the screen, "stats" prints audio load, "log" toggles touch logging,
-// "card" dumps the saved files (open the files screen first, to mount it), "reboot" restarts.
+// "card" dumps the saved files (open the files screen first, to mount it), "reboot" restarts,
+// "time 2026 12 18 14 05 00" sets the clock chip, "sensors" prints the battery, tilt and time.
 static void command(String s) {
   s.trim();
   if (s == "shot") return uiScreenshot();
   if (s == "card") return libraryDump();
   if (s == "log") { touchLog = !touchLog; return; }
+  if (s.startsWith("time ")) {
+    Clock c;
+    if (sscanf(s.c_str() + 5, "%d %d %d %d %d %d", &c.year, &c.month, &c.day, &c.hour, &c.minute, &c.second) == 6)
+      Serial.println(clockWrite(c) ? "time set" : "time NOT set");
+    return;
+  }
+  if (s == "sensors") {
+    Clock c;
+    const bool ok = clockRead(c);
+    Serial.printf("battery %.2fV %d%%, tilt %.1f, time %04d-%02d-%02d %02d:%02d:%02d%s\n", batteryVolts(), batteryPercent(),
+                  tiltReading(), c.year, c.month, c.day, c.hour, c.minute, c.second, ok ? "" : " (not set)");
+    return;
+  }
   if (s == "reboot") { Serial.flush(); delay(50); ESP.restart(); }
   if (s == "stats") {
     SynthStats st = synthStats();
@@ -56,6 +71,8 @@ void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(20);
   midiBegin();  // nothing is sent before loop() starts, so setup() can print freely
+  Serial.printf("sensors: %s\n", sensorsBegin() ? "ok" : "NOT ALL FOUND");
+  for (int i = 0; i < 12; i++) { sensorsTick(); delay(21); }  // a settled tilt reading, before the UI takes it as level
   Serial.printf("audio: %s\n", synthBegin() ? "ok" : "FAILED");
   Serial.printf("screen: %s\n", uiBegin() ? "ok" : "FAILED");
   if (!touchBegin()) Serial.println("touch: CST3530 NOT FOUND");
@@ -83,6 +100,7 @@ void loop() {
   uiTick();
   playerTick();
   midiTick();
+  sensorsTick();
   powerButton();
   xSemaphoreGive(usbLock);  // drawing never prints, and the MIDI sender gets its turn
   uiDraw();

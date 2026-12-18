@@ -20,7 +20,7 @@ static int cell = 0;
 static uint32_t cellNext = 0;
 static bool follows = false, cellDue = false, chordDue = false;  // follows: the clock is the song's, not our own
 
-static void start(uint8_t n, float level) { synthNoteOn(n, level); midiNoteOn(n, level); struckAt[n] = millis() | 1; on[n] = true; dueAt[n] = 0; }
+static void start(uint8_t n, float level) { synthNoteOn(n, level); midiNoteOn(n, level, n == current.bass); struckAt[n] = millis() | 1; on[n] = true; dueAt[n] = 0; }
 static void stop(uint8_t n) { if (on[n]) { synthNoteOff(n); midiNoteOff(n); } on[n] = false; dueAt[n] = 0; }
 static bool wanted(int n) {
   if (n == current.bass) return true;

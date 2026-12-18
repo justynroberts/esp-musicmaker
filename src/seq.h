@@ -15,7 +15,9 @@ struct Step {
   ChordType type = AUTO;
   uint8_t exts = 0;
   uint8_t floor = FLOOR_DEFAULT;
+  int8_t shift = 0;  // -1 flat or 1 sharp: a root off the scale
 };
+Chord chordOf(const Key& key, const Step& st);
 
 // A whole idea: the steps and everything needed to play them back the same way.
 struct Sequence {
@@ -29,11 +31,12 @@ struct Sequence {
   void remove(int i);         // closes the gap
 };
 
-// Steps as text: a degree 1-7, then optionally a type (d m M s), extensions (6, 7 = m7, j = M7, 9) and @lowest-note.
+// Steps as text: a degree 1-7 (b or # before it moves the root a semitone), then optionally a type (d m M s), extensions (6, 7 = m7, j = M7, 9) and @lowest-note.
 // "-" holds, "r" rests, "." is empty. In A minor, "1 6 2d7 5M7@60 -" is Am F Bm7b5 E7, with the E7 held for two steps.
 // A saved file has the key, tempo and step length above the steps, and the beat's name below them if it has one.
 bool parseSteps(const char* s, Sequence& q);
 std::string toText(const Sequence& q);              // the saved file
+std::string stepText(const Step& st);               // one step, as in the steps line
 bool fromText(const std::string& s, Sequence& q);  // leaves q alone unless the text is sound
 
 uint32_t sixteenthMicros(int bpm);

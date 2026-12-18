@@ -25,7 +25,14 @@ outline, changing chord morphs one into the next, and the sides vibrate like str
 **Generated chords** are tiles to tap: pale means kept, and the rest change with "new chords".
 
 **Motion.** The ring, the column being played in a beat, the progress line on the playing step, and the tempo pendulum, which only swings while something plays
-or just after a change. Menu > about > motion turns it all off.
+or just after a change. Menu > about > settings > motion turns it all off.
+
+**Your own pads** carry an amber dot. Holding the display turns it into the instruction ("tap a pad to put D on it"), so
+the gesture explains itself while it is being made.
+
+**Settings** are six big toggles, each with a line saying what it does or what it is doing ("connected", "120 bpm
+coming in"). **The clock** is a face of sixty dots with two hands and a volt second dot, beside the time in figures; menu's
+bar carries the time and battery, and opens it.
 
 **House identity.** The logo shows at start-up (a touch skips it), and on menu > about with "Made by FintonLabs". The dog is the
 about tile.

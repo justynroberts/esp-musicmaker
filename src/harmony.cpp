@@ -21,13 +21,15 @@ static uint16_t pitchMask(const Chord& c) {
 
 static bool hasNote(const Chord& c, int midi) { return pitchMask(c) >> ((midi - c.root + 120) % 12) & 1; }
 
-Chord buildChord(const Key& key, int degree, ChordType type, uint8_t exts) {
+Chord buildChord(const Key& key, int degree, ChordType type, uint8_t exts, int shift) {
   const uint8_t* s = key.minor ? MINOR : MAJOR;
   Chord c;
-  c.root = (key.tonic + s[degree % 7]) % 12;
+  c.root = (key.tonic + s[degree % 7] + 12 + shift) % 12;
   c.exts = exts;
   c.type = type;
-  if (type == AUTO) {
+  c.spell = shift;
+  if (type == AUTO && shift) c.type = MAJ;
+  else if (type == AUTO) {
     int third = (s[(degree + 2) % 7] - s[degree % 7] + 12) % 12;
     int fifth = (s[(degree + 4) % 7] - s[degree % 7] + 12) % 12;
     c.type = fifth == 6 ? DIM : third == 3 ? MIN : MAJ;
@@ -61,17 +63,18 @@ static bool usesFlats(const Key& key) {
   return major == 5 || major == 10 || major == 3 || major == 8 || major == 1;
 }
 
-std::string noteName(int pc, const Key& key) {
+std::string noteName(int pc, const Key& key, int spell) {
   static const char* SHARP[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   static const char* FLAT[12] = {"C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"};
-  return (usesFlats(key) ? FLAT : SHARP)[pc % 12];
+  return (spell ? spell < 0 : usesFlats(key)) ? FLAT[pc % 12] : SHARP[pc % 12];
 }
+std::string rootName(const Chord& c, const Key& key) { return noteName(c.root, key, c.spell); }
 
 std::string keyName(const Key& key) { return noteName(key.tonic, key) + (key.minor ? " min" : " maj"); }
 
 std::string chordName(const Chord& c, const Key& key) {
   const bool six = c.exts & EXT_6, b7 = c.exts & EXT_m7, M7 = c.exts & EXT_M7, nine = c.exts & EXT_9;
-  std::string s = noteName(c.root, key);
+  std::string s = rootName(c, key);
   if (c.type == DIM && b7 && !M7) {
     s += nine ? "m9b5" : "m7b5";
     return six ? s + "/6" : s;

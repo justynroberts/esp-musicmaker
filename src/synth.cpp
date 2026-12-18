@@ -10,7 +10,7 @@ static constexpr int RATE = 44100, BLOCK = 128, VOICES = 14, TABLE = 2048;
 static float sineTable[TABLE];
 static inline float sine(float phase) { return sineTable[int(phase * TABLE) & (TABLE - 1)]; }
 
-enum EvType : uint8_t { EV_ON, EV_OFF, EV_ALL_OFF, EV_SOUND, EV_DRUM };
+enum EvType : uint8_t { EV_ON, EV_OFF, EV_ALL_OFF, EV_SOUND, EV_DRUM, EV_FX, EV_VOLUME, EV_TONE, EV_TEMPO };
 struct Event { EvType type; uint8_t value; float level; };
 static QueueHandle_t events;
 static i2s_chan_handle_t tx;
@@ -170,6 +170,61 @@ static void renderDrum(Drum d, float* out) {
   }
 }
 
+// Effects after the mix: a small Schroeder reverb, a dotted-eighth echo, the tilt filter and the volume.
+static Fx fx = DRY;
+static float gain = 1, toneK = 1, toneTarget = 1, tone1 = 0, tone2 = 0;
+static constexpr int COMBS = 4, ALLPASSES = 2, ECHO_MAX = RATE * 6 / 5;
+static constexpr int COMB_LEN[COMBS] = {1116, 1188, 1277, 1356}, ALLPASS_LEN[ALLPASSES] = {556, 441};
+static float combBuf[COMBS][1356], allpassBuf[ALLPASSES][556], combLow[COMBS];
+static int combAt[COMBS], allpassAt[ALLPASSES];
+static int16_t* echoBuf;  // in PSRAM
+static int echoAt = 0, echoLen = RATE / 2, echoClearing = 0;  // the old echo is wiped a slice a block, not all at once
+
+static inline float reverb(float x) {
+  float out = 0;
+  for (int c = 0; c < COMBS; c++) {
+    float& slot = combBuf[c][combAt[c]];
+    combLow[c] += .3f * (slot - combLow[c]);  // damped: the room's walls soak up the highs
+    out += slot;
+    slot = x + combLow[c] * .78f;
+    if (++combAt[c] >= COMB_LEN[c]) combAt[c] = 0;
+  }
+  out *= .25f;
+  for (int a = 0; a < ALLPASSES; a++) {
+    float& slot = allpassBuf[a][allpassAt[a]];
+    const float y = slot - out;
+    slot = out + slot * .5f;
+    out = y;
+    if (++allpassAt[a] >= ALLPASS_LEN[a]) allpassAt[a] = 0;
+  }
+  return out;
+}
+
+static void effects(float* mix) {
+  if (echoClearing > 0 && echoBuf) {  // 2 kB a block: a whole memset of PSRAM takes 6 ms, twice the block
+    const int n = min(echoClearing, 1024);
+    memset(echoBuf + ECHO_MAX - echoClearing, 0, n * sizeof(int16_t));
+    echoClearing -= n;
+  }
+  const bool room = fx == ROOM || fx == ROOM_ECHO, echo = (fx == ECHO || fx == ROOM_ECHO) && echoBuf && !echoClearing;
+  toneK += (toneTarget - toneK) * .05f;  // per block, so a sweep is smooth
+  const bool filtered = toneK < .995f;
+  for (int i = 0; i < BLOCK; i++) {
+    float x = mix[i];
+    if (echo) {
+      int at = echoAt - echoLen;
+      if (at < 0) at += ECHO_MAX;
+      const float back = echoBuf[at] * (1 / 16384.f);
+      x += back * .45f;
+      echoBuf[echoAt] = int16_t(constrain((mix[i] + back * .4f) * 16384, -32767.f, 32767.f));
+      if (++echoAt >= ECHO_MAX) echoAt = 0;
+    }
+    if (room) x += reverb(x) * .35f;
+    if (filtered) { tone1 += toneK * (x - tone1); tone2 += toneK * (tone1 - tone2); x = tone2; }
+    mix[i] = x * gain;
+  }
+}
+
 static void audioTask(void*) {
   static float mix[BLOCK];
   static int16_t pcm[BLOCK * 2];
@@ -182,10 +237,20 @@ static void audioTask(void*) {
       case EV_ALL_OFF: for (auto& v : voices) { v.held = false; v.attacking = false; } break;
       case EV_SOUND: sound = Sound(e.value); break;
       case EV_DRUM: hitDrum(Drum(e.value), e.level); break;
+      case EV_FX:
+        fx = Fx(e.value);
+        echoClearing = ECHO_MAX;  // no old echoes when it comes back on
+        memset(combBuf, 0, sizeof combBuf);
+        memset(allpassBuf, 0, sizeof allpassBuf);
+        break;
+      case EV_VOLUME: gain = e.level; break;
+      case EV_TONE: toneTarget = e.level; break;
+      case EV_TEMPO: echoLen = constrain(int(RATE * 45.f / e.level), 1000, ECHO_MAX - 1); break;  // three sixteenths
     }
     memset(mix, 0, sizeof mix);
     for (auto& v : voices) if (v.active) renderVoice(v, mix);
     for (int d = 0; d < DRUM_COUNT; d++) renderDrum(Drum(d), mix);
+    effects(mix);
     float pk = peak;
     for (int i = 0; i < BLOCK; i++) {
       float x = constrain(mix[i] * .9f, -3.f, 3.f);
@@ -204,6 +269,7 @@ static void audioTask(void*) {
 bool synthBegin() {
   for (int i = 0; i < TABLE; i++) sineTable[i] = sinf(2 * float(M_PI) * i / TABLE);
   events = xQueueCreate(64, sizeof(Event));
+  echoBuf = (int16_t*)heap_caps_calloc(ECHO_MAX, sizeof(int16_t), MALLOC_CAP_SPIRAM);
   i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   chan.dma_desc_num = 4;
   chan.dma_frame_num = BLOCK;
@@ -227,6 +293,11 @@ void synthNoteOff(uint8_t note) { post({EV_OFF, note, 0}); }
 void synthAllOff() { post({EV_ALL_OFF, 0, 0}); }
 void synthDrum(Drum d, float level) { post({EV_DRUM, d, level}); }
 void synthSetSound(Sound s) { post({EV_SOUND, s, 0}); }
+void synthSetFx(Fx f) { post({EV_FX, f, 0}); }
+void synthSetVolume(int v) { const float g = float(constrain(v, 0, VOLUME_MAX)) / VOLUME_DEFAULT; post({EV_VOLUME, 0, g * g}); }
+// A one-pole coefficient from 250 Hz (0) up to wide open (1)
+void synthSetTone(float t) { t = constrain(t, 0.f, 1.f); post({EV_TONE, 0, t >= .99f ? 1 : 1 - expf(-2 * float(M_PI) * 250 * powf(64, t) / RATE)}); }
+void synthSetTempo(int bpm) { post({EV_TEMPO, 0, float(bpm)}); }
 SynthStats synthStats() {
   SynthStats s{worstUs, uint32_t(1000000ull * BLOCK / RATE), peak};
   worstUs = 0; peak = 0;
