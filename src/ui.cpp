@@ -1,0 +1,1407 @@
+// MIT License - Copyright (c) fintonlabs.com
+#include "ui.h"
+#include <Arduino.h>
+#include <Preferences.h>
+#include "beats.h"
+#include "board.h"
+#include "chordview.h"
+#include "generate.h"
+#include "harmony.h"
+#include "library.h"
+#include "logo.h"
+#include "midiout.h"
+#include "player.h"
+#include "presets.h"
+#include "screen.h"
+#include "seq.h"
+#include "synth.h"
+
+static Preferences prefs;
+static bool dirty = true;
+static uint32_t splashUntil = 0;  // the logo shows until then, or until a touch
+
+enum Screen : uint8_t { PLAY, SEQ, SEQ_SETUP, MENU, SOUNDS, SONGS, GENERATE, BEAT, PATTERNS, PATTERN_EDIT, FILES, KEY_PICKER, ABOUT };
+static Screen screen = PLAY, home = PLAY;  // home: PLAY or SEQ, whichever was used last
+
+// PLAY and SEQ share two layouts under a bar of words:
+//   pads - a wide display, then seven big chord pads and an eighth that swaps them for the chord types
+//   keys - a small display, round chord-type buttons beside it, and seven tall keys: for two hands
+static bool pads = true;
+static constexpr int BAR_H = 28, PADS_Y = 86, KEYS_Y = 142, GRID_X = 139, TYPE_PAD = 7;
+static Rect barRect(int i, int n) { return {i * SCREEN_W / n, 0, SCREEN_W / n, BAR_H}; }
+static Rect padRect(int i) { return {2 + (i % 4) * 80, PADS_Y + (i / 4) * 78, 77, 75}; }
+static Rect smallPadRect(int i) { return {2 + i * 60, PADS_Y + 78, 57, 75}; }
+static Rect gridRect(int col, int row) { return {GRID_X + col * 45, 29 + row * 55, 45, 55}; }
+static Rect pianoRect(int i) { return {2 + i * 317 / 7, KEYS_Y, 43, 98}; }
+static Rect blackRect(int i) { return {pianoRect(i).x + 23, 84, 43, 54}; }
+static Rect chordRect(int i) { return pads ? padRect(i) : pianoRect(i); }
+static Rect stepRect(int i) {
+  if (pads) return {2 + i * 40, 31, 37, 50};
+  return {3 + (i % 4) * 34, 31 + (i / 4) * 54, 31, 51};
+}
+static Rect tileRect(int i) { return {2 + (i % 4) * 80, 31 + (i / 4) * 105, 77, 102}; }
+static Rect menuRect(int i) { return {2 + (i % 4) * 80, 31 + (i / 4) * 70, 77, 67}; }
+// The pattern editor shows half a bar at a time, so that the cells are big enough to hit
+static constexpr int CELLS_SHOWN = 8, CELLS_X = 40, CELLS_Y = 34, CELL_W = 35, CELL_H = 34;
+static Rect cellRect(int lane, int col) { return {CELLS_X + col * CELL_W, CELLS_Y + lane * CELL_H, CELL_W - 2, CELL_H - 2}; }
+static Rect songRect(int i) { return {2 + (i % 2) * 160, 31 + (i / 2) * 70, 156, 67}; }
+static Rect fileRect(int i) { return {2 + (i % 4) * 80, 31 + (i / 4) * 58, 77, 55}; }
+static Rect midiRect(int i) { return {2 + i * 160, 207, 156, 31}; }
+static Rect beatTempoRect(int i) { return {2 + i * 80, 31, 77, 51}; }  // minus, the number, plus, tap
+static Rect ideaRect(int i, int count) { return {2 + (i % 4) * 80, 31 + (i / 4) * 53, 77, count > 4 ? 50 : 103}; }
+static Rect styleRect(int i) { return {2 + i * 80, 139, 77, 36}; }
+static constexpr Rect NEW_BUTTON = {2, 180, 237, 58}, COUNT_BUTTON = {242, 180, 77, 58};
+static Rect tempoRect(int i) { return {142 + i * 90, 44, 86, 80}; }
+static Rect beatsRect(int i) { return {104 + i * 54, 143, 51, 45}; }
+static Rect slotRect(int i) { return {104 + i * 54, 193, 51, 45}; }
+static Rect qualityRect(int i) { return {2 + i * 160, 31, 156, 48}; }
+static constexpr Rect MOTION_BUTTON = {164, 150, 146, 36}, MIDI_BUTTON = {164, 192, 146, 36};
+static constexpr int FILES_PER_PAGE = 12;
+
+static const uint8_t WHITE_KEYS[7] = {0, 2, 4, 5, 7, 9, 11};
+static bool hasBlackAfter(int i) { return i != 2 && i != 6; }
+
+static const char* TYPE_NAMES[] = {"dim", "min", "maj", "sus"};
+static const char* EXT_NAMES[] = {"6", "m7", "M7", "9"};
+static const char* SOUND_NAMES[] = {"warm", "keys", "pluck", "saw", "pad", "organ", "bell", "chip"};
+static const char* BEATS_NAMES[] = {"1/2", "1", "2", "4"};
+static const uint8_t STEP_EIGHTHS[] = {1, 2, 4, 8};
+
+static constexpr int SLOTS = 4, PREVIEW = 4, IDEA = 5;  // A to D, then the progression being tried out, and the generated one
+static Sequence songs[SLOTS + 2];
+static uint8_t slot = 0;
+static Sequence& song() { return songs[slot]; }
+static Key& key() { return song().key; }
+
+// How a chord is played: one of the three plain ways, a ready-made pattern, or one of your own
+static constexpr int PLAIN = PATTERNED, MINE = PLAIN + PATTERNS_MADE, MINE_COUNT = 4, WAYS = MINE + MINE_COUNT;
+static Pattern mine[MINE_COUNT];
+static int way = CHORD;
+static int halfShown = 0;
+static PlayMode modeOf(int w) { return w < PLAIN ? PlayMode(w) : PATTERNED; }
+static const Pattern* patternOf(int w) { return w < PLAIN ? nullptr : w < MINE ? &PATTERN_LIST[w - PLAIN].pattern : &mine[w - MINE]; }
+static std::string wayName(int w) {
+  static const char* NAMES[] = {"chord", "strum", "arp"};
+  return w < PLAIN ? NAMES[w] : w < MINE ? PATTERN_LIST[w - PLAIN].name : "mine " + std::to_string(w - MINE + 1);
+}
+static void chooseWay(int w) { way = w; playerSetMode(modeOf(w), patternOf(w)); }
+static Sound sound = WARM;
+static ChordType latchedType = AUTO;
+static uint8_t latchedExts = 0;
+static int floorNote = FLOOR_DEFAULT;
+static int degree = -1;  // chord being played by hand
+static Chord shown;      // last chord, stays on screen after release
+static Key shownKey;
+static Voicing shownVoicing;
+static bool hasShown = false;
+static bool motion = true;
+
+static SeqClock seqClock;
+static bool drumsOnly = false;       // the clock is running a beat with no chords, to play along to
+static bool songRunning() { return seqClock.running && !drumsOnly; }
+static int playing = 0;             // the song the clock is in; catches up with `slot` when the loop comes round
+static int seqDegree = -1;          // chord the sequence is sounding
+static bool seqInterrupted = true;  // silent since the last step, so a hold must strike its chord again
+static int cursor = -1;             // step that the next chord goes into
+static const void* confirming = nullptr;  // what a second tap would overwrite
+static const char CLEAR = 0, REPLACE = 0, WIPE = 0;
+static uint32_t tempoTouched = 0;   // the pendulum swings for a few seconds after a tempo change
+
+static int group = 0, preset = -1;
+static const char* STYLE_NAMES[] = {"pop", "soul", "dream", "film"};
+static Style style = POP;
+static int ideaCount = 4;
+static uint8_t keeping = 0;  // a bit for each step of the idea that stays when new chords are made
+static Store store = BOARD;
+enum FileAction : uint8_t { LOAD, SAVE, DELETE_ };
+static FileAction fileAction = LOAD;
+static bool storeOk = false;
+static bool midiAsPlayed = false;  // MIDI files get the strum or arpeggio, rather than plain chords
+static bool choosingMidi() { return store == CARD && storeOk && fileAction == SAVE; }
+static int page = 0;
+static Sequence listing[FILES_PER_PAGE];
+
+static uint32_t lateUs = 0, stepsFired = 0, drawUs = 0, frameUs = 0, frames = 0;
+static uint32_t unsavedSince = 0;  // 0 = all saved
+
+enum Zone : uint8_t { Z_NONE, Z_TYPE, Z_EXT, Z_CHORD, Z_PAGE, Z_STEP, Z_TEMPO, Z_SOUND, Z_CELL };
+struct Finger {
+  bool down = false, seen = false, usedInChord = false;
+  Zone zone = Z_NONE;
+  int idx = 0, yRef = 0;
+  int cell = 0, reach = 0;  // in the pattern editor: where the note starts, and where the finger is
+  uint32_t since = 0, order = 0;
+};
+static Finger fingers[16];
+static Finger* recorder = nullptr;  // the finger whose chord is going into the cursor step
+static bool recorded = false;
+static uint32_t orderCount = 0;
+static constexpr uint32_t TAP_MS = 300;
+static constexpr int VOICING_PX = 20;
+
+static bool held(Zone z) {
+  for (auto& f : fingers) if (f.down && f.zone == z) return true;
+  return false;
+}
+static bool typePageLatched = false;
+static bool typePage() { return pads && (typePageLatched || held(Z_PAGE)); }
+
+static ChordType activeType() {
+  const Finger* newest = nullptr;
+  for (auto& f : fingers) if (f.down && f.zone == Z_TYPE && (!newest || f.order > newest->order)) newest = &f;
+  return newest ? ChordType(newest->idx + 1) : latchedType;
+}
+static uint8_t activeExts() {
+  uint8_t e = latchedExts;
+  for (auto& f : fingers) if (f.down && f.zone == Z_EXT) e |= 1 << f.idx;
+  return e;
+}
+
+static void changed() { unsavedSince = millis() | 1; }
+
+static void show(const Chord& c, const Key& k, int floor) {
+  shown = c;
+  shownKey = k;
+  shownVoicing = voice(c, floor);
+  chordViewSet(c, shownVoicing, motion && hasShown);
+  hasShown = dirty = true;
+}
+
+static void sound_(bool retrigger) {
+  dirty = true;
+  if (degree < 0) return;
+  show(buildChord(key(), degree, activeType(), activeExts()), key(), floorNote);
+  for (auto& f : fingers) if (f.down && (f.zone == Z_TYPE || f.zone == Z_EXT)) f.usedInChord = true;
+  seqDegree = -1;  // playing by hand takes over from the sequence until its next step
+  seqInterrupted = true;
+  playerSet(shownVoicing, retrigger);
+}
+
+// Presses and slides are recorded, releases are not: lifting M7 just before the key must not lose the M7.
+static void record() {
+  if (!recorder || cursor < 0 || screen != SEQ || degree < 0) return;
+  song().steps[cursor] = {PLAY_CHORD, uint8_t(degree), activeType(), activeExts(), uint8_t(floorNote)};
+  recorded = true;
+  changed();
+}
+static void advance() { cursor = songRunning() || cursor + 1 >= SEQ_STEPS ? -1 : cursor + 1; dirty = true; }
+static void finishRecording() {
+  if (recorded) advance();
+  recorded = false;
+  recorder = nullptr;
+}
+
+static void stopPlaying() {
+  if (degree < 0) return;
+  degree = -1;
+  playerRelease();
+}
+
+static void useTempo() { playerSetTempo(songs[seqClock.running ? playing : slot].bpm); }
+
+static void seqStop() {
+  seqClock.stop();
+  midiClockStop();
+  playerClock(-1);
+  drumsOnly = false;
+  if (degree < 0) playerRelease();
+  seqDegree = -1;
+  preset = -1;
+  playing = slot;
+  useTempo();
+}
+static void seqStart(int which, bool justDrums = false) {
+  if (!songs[which].length()) justDrums = true;
+  if (justDrums && !songs[which].beat) return;
+  uiSave();  // not while playing: flash writes can stall the audio
+  if (!justDrums) cursor = -1;
+  playing = which;
+  seqInterrupted = true;
+  drumsOnly = justDrums;
+  const uint32_t now = micros();
+  seqClock.start(now);
+  useTempo();
+  midiClockTempo(songs[which].bpm);
+  midiClockStart(now);
+}
+static void seqToggle() { if (seqClock.running) seqStop(); else seqStart(slot); }
+
+static void go(Screen s) {
+  finishRecording();
+  stopPlaying();
+  if (held(Z_SOUND) || held(Z_STEP)) { playerRelease(); seqDegree = -1; }
+  for (auto& f : fingers) f.zone = Z_NONE;  // fingers still down belong to the old screen
+  if (playing >= SLOTS || s == FILES) seqStop();
+  preset = -1;
+  screen = s;
+  confirming = nullptr;
+  typePageLatched = false;
+  if (s == PLAY || s == SEQ) home = s;
+  if (s == SEQ) cursor = song().length() || songRunning() ? -1 : 0;
+}
+
+static void chooseSlot(int i) {
+  if (!songs[i].length()) {  // a blank one carries on in the same key and tempo
+    songs[i].key = key();
+    songs[i].bpm = song().bpm;
+    songs[i].eighths = song().eighths;
+    songs[i].beat = song().beat;
+  }
+  slot = i;
+  if (!songRunning()) playing = slot;
+  useTempo();
+  hasShown = false;
+  changed();
+}
+
+// Put a song into the current slot if that is empty, else the first empty one. With all four full, ask first.
+static bool adopt(const Sequence& q, const void* what) {
+  int to = -1;
+  if (!song().length()) to = slot;
+  for (int i = 0; i < SLOTS && to < 0; i++) if (!songs[i].length()) to = i;
+  if (to < 0) {
+    if (confirming != what) { confirming = what; return false; }
+    to = slot;
+  }
+  songs[to] = q;
+  chooseSlot(to);
+  if (playing >= SLOTS) playing = to;  // it's the same music, so it just carries on
+  go(SEQ);
+  return true;
+}
+
+static void seqStep() {
+  if (seqClock.step == 0 && playing < SLOTS) { playing = slot; useTempo(); }
+  const Sequence& q = songs[playing];
+  stepsFired++;
+  dirty = true;
+  if (degree >= 0) return;  // being played by hand
+  const int i = q.chordAt(seqClock.step);
+  if (i < 0) { playerRelease(); seqDegree = -1; seqInterrupted = true; return; }
+  if (q.steps[seqClock.step].kind == HOLD && !seqInterrupted) return;
+  const Step& st = q.steps[i];
+  show(buildChord(q.key, st.degree, st.type, st.exts), q.key, st.floor);
+  seqDegree = st.degree;
+  seqInterrupted = false;
+  playerSet(shownVoicing, true);
+}
+
+static void nudgeTempo(int by) {
+  song().bpm = constrain(song().bpm + by, BPM_MIN, BPM_MAX);
+  tempoTouched = millis() | 1;
+  useTempo();
+  changed();
+  dirty = true;
+}
+
+static void pressedSeqBar(int i) {
+  Sequence& q = song();
+  if (i == 0) return go(MENU);
+  if (i == 1) return seqToggle();
+  if (i == 5) return go(SEQ_SETUP);
+  if (cursor < 0) return;
+  finishRecording();
+  if (cursor < 0) return;
+  if (i == 4) {
+    if (q.steps[cursor].kind == EMPTY && cursor) cursor--;  // just past the end, so act as a backspace
+    q.remove(cursor);
+  } else {
+    q.steps[cursor] = Step();
+    q.steps[cursor].kind = i == 3 && q.chordAt(cursor - 1) >= 0 ? HOLD : REST;
+    advance();
+  }
+  changed();
+}
+
+static void pressedStep(Finger& f, int i) {
+  finishRecording();
+  cursor = cursor == i ? -1 : i;
+  const Step& st = song().steps[i];
+  if (cursor < 0 || songRunning() || degree >= 0 || st.kind != PLAY_CHORD) return;
+  f.zone = Z_STEP;  // hear it while the finger is down
+  show(buildChord(key(), st.degree, st.type, st.exts), key(), st.floor);
+  seqDegree = st.degree;
+  playerSet(shownVoicing, true);
+}
+
+static void pressedSetup(Finger& f, int x, int y) {
+  const bool sure = confirming == &CLEAR;
+  confirming = nullptr;
+  for (int i = 0; i < 2; i++) if (tempoRect(i).has(x, y)) { f.zone = Z_TEMPO; f.idx = i ? 1 : -1; nudgeTempo(f.idx); }
+  for (int i = 0; i < 4; i++) {
+    if (beatsRect(i).has(x, y)) { song().eighths = STEP_EIGHTHS[i]; changed(); }
+    if (slotRect(i).has(x, y)) chooseSlot(i);
+  }
+  if (barRect(3, 4).has(x, y) && song().length()) {
+    if (sure) { for (auto& st : song().steps) st = Step(); changed(); }
+    else confirming = &CLEAR;
+  }
+  if (barRect(0, 4).has(x, y)) go(SEQ);
+  if (barRect(1, 4).has(x, y) || barRect(2, 4).has(x, y)) go(BEAT);
+}
+
+static void tapTempo() {
+  static uint32_t first = 0, last = 0;
+  static int taps = 0;
+  const uint32_t now = millis();
+  if (!taps || now - last > 1600) { first = now; taps = 0; }
+  last = now;
+  if (++taps >= 3) nudgeTempo(lroundf(60000.f * (taps - 1) / (now - first)) - song().bpm);
+}
+
+static void pressedBeat(Finger& f, int x, int y) {
+  if (y < BAR_H) {
+    const int i = x * 6 / SCREEN_W;
+    if (i == 0) go(home);
+    if (i == 1) seqToggle();
+    return;
+  }
+  for (int i = 0; i < 3; i += 2) if (beatTempoRect(i).has(x, y)) { f.zone = Z_TEMPO; f.idx = i - 1; nudgeTempo(f.idx); }
+  if (beatTempoRect(3).has(x, y)) tapTempo();
+  for (int i = 0; i < BEATS; i++) if (padRect(i).has(x, y)) {
+    song().beat = i;
+    changed();
+    if (!seqClock.running) seqStart(slot, true);  // just the drums, which carry on so that you can play over them
+    else if (!i && drumsOnly) seqStop();
+  }
+}
+
+// Loops the first chord of the key, to hear a pattern with. Like the other previews, it stops when you leave.
+static void tryPattern() {
+  if (seqClock.running) seqStop();
+  Sequence& q = songs[PREVIEW];
+  q = Sequence(song());
+  parseSteps("1", q);
+  q.eighths = 8;
+  seqStart(PREVIEW);
+}
+
+static int freeMine() { for (int i = 0; i < MINE_COUNT; i++) if (mine[i].empty()) return i; return -1; }
+
+static void editPattern(int w) {
+  const bool trying = playing == PREVIEW && seqClock.running;
+  chooseWay(w);
+  go(PATTERN_EDIT);
+  halfShown = 0;
+  if (trying) tryPattern();
+}
+
+static void pressedPatterns(Finger& f, int x, int y) {
+  if (y < BAR_H) {
+    const int i = x * 6 / SCREEN_W;
+    if (i == 0) return go(home);
+    if (i == 1) { if (seqClock.running) seqStop(); else if (song().length()) seqStart(slot); else tryPattern(); }
+    if (i >= 4 && way >= MINE) return editPattern(way);
+    if (i >= 4 && way >= PLAIN && freeMine() >= 0) {  // change a copy
+      const int to = freeMine();
+      mine[to] = *patternOf(way);
+      changed();
+      editPattern(MINE + to);
+    }
+    return;
+  }
+  for (int i = 0; i < WAYS; i++) if (menuRect(i).has(x, y)) {
+    const bool blank = i >= MINE && mine[i - MINE].empty();
+    changed();
+    if (blank) return editPattern(i);
+    chooseWay(i);
+    if (!seqClock.running) return tryPattern();
+    if (!drumsOnly) return;  // you can hear it already
+    f.zone = Z_SOUND;
+    show(buildChord(key(), 0, AUTO, 0), key(), floorNote);
+    playerSet(shownVoicing, true);
+  }
+}
+
+static void pressedPatternEdit(Finger& f, int x, int y) {
+  Pattern& p = mine[way - MINE];
+  const bool sure = confirming == &WIPE;
+  confirming = nullptr;
+  if (y < BAR_H) {
+    const int i = x * 6 / SCREEN_W;
+    if (i == 0) {
+      if (p.empty()) chooseWay(CHORD);  // it would only be silent
+      return go(PATTERNS);
+    }
+    if (i == 1) { if (seqClock.running) seqStop(); else if (song().length()) seqStart(slot); else tryPattern(); }
+    if (i == 2 || i == 3) halfShown = i - 2;
+    if (i >= 4 && !p.empty()) {
+      if (sure) { p = Pattern(); changed(); }
+      else confirming = &WIPE;
+    }
+    return;
+  }
+  if (x < CELLS_X) return;
+  const int lane = constrain((y - CELLS_Y) / CELL_H, 0, LANES - 1);
+  f.idx = lane;
+  f.cell = f.reach = constrain((x - CELLS_X) / CELL_W, 0, CELLS_SHOWN - 1) + halfShown * CELLS_SHOWN;
+  const char was = p.at(lane, f.cell);
+  if (was != '-') f.zone = Z_CELL;  // dragging changes how long it lasts
+  if (was == 'x') return;           // a tap does something too, but that has to wait for the finger to lift
+  p.tap(lane, f.cell);
+  f.usedInChord = true;
+  changed();
+}
+
+static void newIdea() {
+  generate(songs[IDEA], style, ideaCount, keeping, esp_random());
+  confirming = nullptr;
+}
+static void openGenerator() {
+  go(GENERATE);
+  if (drumsOnly) seqStop();
+  Sequence& q = songs[IDEA];
+  const bool fits = q.length() && q.key.minor == key().minor;
+  const Sequence was = q;
+  q = Sequence(song());  // in the current song's key, tempo and beat
+  for (int i = 0; i < SEQ_STEPS; i++) q.steps[i] = was.steps[i];
+  if (!fits) { keeping = 0; newIdea(); }
+}
+
+static void pressedGenerate(int x, int y) {
+  if (y < BAR_H) {
+    const int i = x * 6 / SCREEN_W;
+    if (i == 0) return go(MENU);
+    if (i == 1) { if (seqClock.running) seqStop(); else seqStart(IDEA); }
+    if (i >= 4) adopt(Sequence(songs[IDEA]), &REPLACE);
+    return;
+  }
+  for (int i = 0; i < ideaCount; i++) if (ideaRect(i, ideaCount).has(x, y)) keeping ^= 1 << i;
+  bool fresh = NEW_BUTTON.has(x, y);
+  for (int i = 0; i < STYLE_COUNT; i++) if (styleRect(i).has(x, y)) { style = Style(i); fresh = true; }
+  if (COUNT_BUTTON.has(x, y)) {
+    ideaCount = 12 - ideaCount;
+    const uint8_t chosen = keeping & 15;
+    keeping = 15;  // the first four stay either way
+    newIdea();
+    keeping = chosen;
+  }
+  if (!fresh) return;
+  newIdea();
+  if (seqClock.running) seqStop();
+  seqStart(IDEA);
+}
+
+static void readListing() {
+  for (int i = 0; i < FILES_PER_PAGE; i++) {
+    listing[i] = Sequence();
+    if (storeOk) libraryLoad(store, page * FILES_PER_PAGE + i, listing[i]);
+  }
+}
+
+static void pressedMenu(int i) {
+  if (i < 2) { pads = i == 0; changed(); go(PLAY); }
+  if (i == 2) go(SEQ);
+  if (i == 3) go(SEQ_SETUP);
+  if (i == 4) go(SONGS);
+  if (i == 5) openGenerator();
+  if (i == 6) go(PATTERNS);
+  if (i == 7) go(BEAT);
+  if (i == 8) go(SOUNDS);
+  if (i == 9) {
+    go(FILES);
+    store = libraryOpen(CARD) ? CARD : BOARD;
+    storeOk = store == CARD || libraryOpen(BOARD);
+    fileAction = LOAD;
+    page = 0;
+    readListing();
+  }
+  if (i == 10) go(KEY_PICKER);
+  if (i == 11) go(ABOUT);
+}
+
+static void pressedSounds(Finger& f, int x, int y) {
+  if (y < BAR_H) return go(home);
+  for (int i = 0; i < SOUND_COUNT; i++) if (tileRect(i).has(x, y)) {
+    sound = Sound(i);
+    synthSetSound(sound);
+    changed();
+    if (songRunning()) return;  // you can hear it already
+    f.zone = Z_SOUND;
+    show(buildChord(key(), 0, AUTO, 0), key(), floorNote);
+    playerSet(shownVoicing, true);
+  }
+}
+
+static void pressedSongs(int x, int y) {
+  if (y < BAR_H) {
+    const int i = x * 6 / SCREEN_W;
+    if (i == 0) return go(MENU);
+    if (i >= 1 && i <= 3) { group = i - 1; confirming = nullptr; if (playing == PREVIEW) seqStop(); }
+    if (i >= 4 && preset >= 0) adopt(Sequence(songs[PREVIEW]), &REPLACE);
+    return;
+  }
+  for (int i = 0; i < PRESETS_PER_GROUP; i++) if (songRect(i).has(x, y)) {
+    confirming = nullptr;
+    const int p = group * PRESETS_PER_GROUP + i;
+    if (preset == p) return seqStop();
+    if (seqClock.running) seqStop();
+    preset = p;
+    songs[PREVIEW] = PRESETS[p].build(key().tonic);
+    songs[PREVIEW].beat = song().beat;
+    seqStart(PREVIEW);
+  }
+}
+
+static void pressedFiles(int x, int y) {
+  if (y < BAR_H) {
+    const int i = x * 7 / SCREEN_W, pages = libraryPlaces(store) / FILES_PER_PAGE;
+    confirming = nullptr;
+    if (i == 0) return go(MENU);
+    if (i <= 3) fileAction = FileAction(i - 1);
+    if (i == 4) {
+      store = store == CARD ? BOARD : CARD;
+      page = 0;
+      storeOk = libraryOpen(store);
+    }
+    if (i == 5) page = (page + pages - 1) % pages;
+    if (i == 6) page = (page + 1) % pages;
+    if (i >= 4) readListing();
+    return;
+  }
+  for (int i = 0; i < 2; i++) if (choosingMidi() && midiRect(i).has(x, y)) { midiAsPlayed = i; changed(); }
+  for (int i = 0; i < FILES_PER_PAGE; i++) if (fileRect(i).has(x, y) && storeOk) {
+    Sequence& q = listing[i];
+    if (fileAction == LOAD) { if (q.length()) adopt(Sequence(q), &q); return; }
+    if (fileAction == SAVE ? !song().length() : !q.length()) return;
+    if (q.length() && confirming != &q) { confirming = &q; return; }
+    confirming = nullptr;
+    const int n = page * FILES_PER_PAGE + i;
+    storeOk = fileAction == SAVE ? librarySave(store, n, song(), midiAsPlayed ? modeOf(way) : CHORD, patternOf(way)) : libraryRemove(store, n);
+    readListing();  // shows what is really there
+  }
+}
+
+static void pressedKeyPicker(int x, int y) {
+  if (y < BAR_H) return go(home);
+  for (int i = 0; i < 2; i++) if (qualityRect(i).has(x, y)) key().minor = i;
+  for (int i = 0; i < 7; i++) {
+    if (pianoRect(i).has(x, y)) key().tonic = WHITE_KEYS[i];
+    if (hasBlackAfter(i) && blackRect(i).has(x, y)) key().tonic = WHITE_KEYS[i] + 1;
+  }
+  hasShown = false;
+  changed();
+}
+
+static void pressChord(Finger& f, int i, int y) {
+  finishRecording();
+  f.zone = Z_CHORD;
+  f.idx = i;
+  f.yRef = y;
+  degree = i;
+  recorder = &f;
+  sound_(true);
+  record();
+}
+static void pressModifier(Finger& f, Zone z, int i) {
+  f.zone = z;
+  f.idx = i;
+  for (auto& o : fingers) if (o.down && o.zone == Z_PAGE) o.usedInChord = true;  // so letting go closes the page
+  sound_(false);
+  record();
+}
+
+static void pressedPads(Finger& f, int x, int y) {
+  const int col = constrain(x / 80, 0, 3), i = col + (y >= padRect(4).y - 1 ? 4 : 0);
+  if (i == TYPE_PAD) f.zone = Z_PAGE;
+  else if (!typePage()) pressChord(f, i, y);
+  else if (i < 4) pressModifier(f, Z_TYPE, i);
+  else pressModifier(f, Z_EXT, constrain(x / 60, 0, 3));
+}
+
+static void pressed(Finger& f, int x, int y) {
+  dirty = true;
+  switch (screen) {
+    case SEQ_SETUP: return pressedSetup(f, x, y);
+    case SOUNDS: return pressedSounds(f, x, y);
+    case SONGS: return pressedSongs(x, y);
+    case GENERATE: return pressedGenerate(x, y);
+    case BEAT: return pressedBeat(f, x, y);
+    case PATTERNS: return pressedPatterns(f, x, y);
+    case PATTERN_EDIT: return pressedPatternEdit(f, x, y);
+    case FILES: return pressedFiles(x, y);
+    case KEY_PICKER: return pressedKeyPicker(x, y);
+    case MENU:
+      if (y < BAR_H) return go(home);
+      for (int i = 0; i < 12; i++) if (menuRect(i).has(x, y)) return pressedMenu(i);
+      return;
+    case ABOUT:
+      if (MIDI_BUTTON.has(x, y)) { midiSetEnabled(!midiEnabled()); return changed(); }
+      if (!MOTION_BUTTON.has(x, y)) return go(MENU);
+      motion = !motion;
+      return changed();
+    default: break;
+  }
+  if (y < BAR_H) {
+    if (screen == SEQ) return pressedSeqBar(constrain(x * 6 / SCREEN_W, 0, 5));
+    switch (constrain(x * 5 / SCREEN_W, 0, 4)) {
+      case 0: return go(MENU);
+      case 1: return go(KEY_PICKER);
+      case 2: return go(PATTERNS);
+      case 3: return go(SOUNDS);
+      default: return seqToggle();
+    }
+  }
+  if (pads && y >= PADS_Y - 2) return pressedPads(f, x, y);
+  if (!pads && y >= KEYS_Y - 2) return pressChord(f, constrain(x * 7 / SCREEN_W, 0, 6), y);
+  if (!pads && x >= GRID_X) return pressModifier(f, y < gridRect(0, 1).y ? Z_TYPE : Z_EXT, constrain((x - GRID_X) / 45, 0, 3));
+  if (screen == SEQ) pressedStep(f, pads ? constrain(x / 40, 0, 7) : constrain(x / 34, 0, 3) + (y >= stepRect(4).y - 1 ? 4 : 0));
+}
+
+static void moved(Finger& f, int x, int y) {
+  if (f.zone == Z_CELL) {
+    const int to = max(constrain((x - CELLS_X) / CELL_W, 0, CELLS_SHOWN - 1) + halfShown * CELLS_SHOWN, f.cell);
+    if (to == f.reach) return;
+    f.reach = to;
+    f.usedInChord = true;
+    mine[way - MINE].setNote(f.idx, f.cell, to);
+    dirty = true;
+    return changed();
+  }
+  if (f.zone != Z_CHORD) return;
+  // slide sideways onto another chord, with a margin so a fingertip roll doesn't change it
+  const Rect r = chordRect(f.idx);
+  if (x < r.x - 10 || x > r.x + r.w + 10) {
+    f.idx = pads ? min(constrain(x / 80, 0, 3) + f.idx / 4 * 4, 6) : constrain(x * 7 / SCREEN_W, 0, 6);
+    if (degree != f.idx) {
+      f.yRef = y;
+      degree = f.idx;
+      sound_(false);
+      if (recorder == &f) record();
+    }
+  }
+  while (degree == f.idx && abs(f.yRef - y) >= VOICING_PX) {
+    const int dir = f.yRef > y ? 1 : -1;
+    f.yRef -= dir * VOICING_PX;
+    floorNote = stepFloor(shown, floorNote, dir);
+    sound_(false);
+    if (recorder == &f) record();
+  }
+}
+
+static void released(Finger& f) {
+  dirty = true;
+  if (recorder == &f) finishRecording();
+  const bool tap = !f.usedInChord && millis() - f.since < TAP_MS;
+  if (f.zone == Z_TYPE) {
+    if (tap) latchedType = latchedType == f.idx + 1 ? AUTO : ChordType(f.idx + 1);
+    sound_(false);
+  } else if (f.zone == Z_EXT) {
+    if (tap) latchedExts ^= 1 << f.idx;
+    sound_(false);
+  } else if (f.zone == Z_CELL) {
+    if (!f.usedInChord) { mine[way - MINE].tap(f.idx, f.cell); changed(); }
+  } else if (f.zone == Z_PAGE) {
+    typePageLatched = tap && !typePageLatched;
+  } else if (f.zone == Z_STEP || f.zone == Z_SOUND) {
+    if (!songRunning() && degree < 0) { seqDegree = -1; playerRelease(); }
+  } else if (f.zone == Z_CHORD) {
+    const Finger* next = nullptr;
+    for (auto& o : fingers) if (o.down && o.zone == Z_CHORD && (!next || o.order > next->order)) next = &o;
+    if (!next) stopPlaying();
+    else if (next->idx != degree) { degree = next->idx; sound_(false); }
+  }
+  f = Finger();
+}
+
+void uiTouches(const TouchPoint* pts, int count) {
+  for (auto& f : fingers) f.seen = false;
+  for (int i = 0; i < count; i++) fingers[pts[i].id & 15].seen = true;
+  for (auto& f : fingers) if (f.down && !f.seen) { f.down = false; released(f); }
+  for (int i = 0; i < count; i++) {
+    Finger& f = fingers[pts[i].id & 15];
+    if (f.down) { moved(f, pts[i].x, pts[i].y); continue; }
+    f = Finger();
+    f.down = f.seen = true;
+    f.since = millis();
+    f.order = ++orderCount;
+    if (splashUntil) { splashUntil = 0; dirty = true; continue; }
+    pressed(f, pts[i].x, pts[i].y);
+  }
+}
+
+static int playingSubs() { return drumsOnly ? 16 : songs[playing].eighths * 2; }
+static int playingSixteenth() { return seqClock.step * playingSubs() + seqClock.sub; }
+
+static void hitDrums() {
+  static const float LEVELS[DRUM_COUNT] = {.5f, .34f, .36f, .13f, .13f, .26f};
+  for (int d = 0; d < DRUM_COUNT; d++)
+    if (const int loud = BEAT_LIST[songs[playing].beat].at(d, playingSixteenth())) {
+      synthDrum(Drum(d), LEVELS[d] * (loud == 2 ? 1 : .45f));
+      midiDrum(Drum(d), LEVELS[d] * (loud == 2 ? 1 : .45f));
+    }
+}
+
+void uiTick() {
+  const uint32_t now = micros();
+  const uint32_t due = seqClock.next;
+  const bool was = seqClock.running;
+  const Sequence& q = songs[playing];
+  midiClockTempo(songs[was ? playing : slot].bpm);
+  if (seqClock.tick(now, drumsOnly ? 2 : q.length(), playingSubs(), sixteenthMicros(q.bpm), BEAT_LIST[q.beat].swing)) {
+    lateUs = max(lateUs, now - due);
+    playerClock(playingSixteenth());
+    if (!seqClock.sub && !drumsOnly) seqStep();
+    hitDrums();
+  } else if (was && !seqClock.running) {  // the sequence was emptied while it played
+    seqStop();
+    dirty = true;
+  }
+  static uint32_t repeatAt = 0;
+  for (auto& f : fingers)
+    if (f.down && f.zone == Z_TEMPO && millis() - f.since > 400 && millis() - repeatAt > 60) {
+      repeatAt = millis();
+      nudgeTempo(f.idx);
+    }
+  if (unsavedSince && !seqClock.running && degree < 0 && seqDegree < 0 && millis() - unsavedSince > 1000) uiSave();
+}
+
+void uiSave() {
+  if (!unsavedSince) return;
+  unsavedSince = 0;
+  prefs.putBool("pads", pads);
+  prefs.putUChar("mode", way);
+  for (int i = 0; i < MINE_COUNT; i++) prefs.putString((String("mine") + i).c_str(), toText(mine[i]).c_str());
+  prefs.putUChar("sound", sound);
+  prefs.putBool("motion", motion);
+  prefs.putBool("midiOut", midiEnabled());
+  prefs.putBool("midiPlayed", midiAsPlayed);
+  prefs.putUChar("slot", slot);
+  for (int i = 0; i < SLOTS; i++) prefs.putString((String("song") + i).c_str(), toText(songs[i]).c_str());
+}
+
+void uiStats() {
+  Serial.printf("seq %s step %d, fired %lu, worst late %luus, draw %luus, %lu frames of %luus, %s\n",
+                seqClock.running ? "running" : "stopped", seqClock.step, (unsigned long)stepsFired, (unsigned long)lateUs,
+                (unsigned long)drawUs, (unsigned long)frames, (unsigned long)frameUs, unsavedSince ? "unsaved" : "saved");
+  for (int i = 0; i < SLOTS; i++) Serial.printf("%c%s %s", 'A' + i, i == slot ? "*" : ":", toText(songs[i]).c_str());
+  stepsFired = lateUs = drawUs = frames = frameUs = 0;
+}
+
+// --- drawing ---
+
+static int midX(const Rect& r) { return r.x + r.w / 2; }
+static int midY(const Rect& r) { return r.y + r.h / 2; }
+
+static void cap(const Rect& r, const std::string& s, bool on) {
+  frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+  text(s, midX(r), midY(r), textWidth(s, medium) < r.w - 8 ? medium : small, on ? INK : PAPER);
+}
+
+// A key with a lip along the bottom edge; pressed, it sinks and the lip goes
+static void keycap(const Rect& r, uint32_t face, bool down, uint32_t lit = VOLT) {
+  if (down) { frame.fillSmoothRoundRect(r.x, r.y + 3, r.w, r.h - 3, 6, lit); return; }
+  const uint32_t lip = (face >> 1 & 0x7f7f7f) + (face >> 3 & 0x1f1f1f);
+  frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, lip);
+  frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h - 5, 6, face);
+}
+
+static void roundButton(const Rect& r, const char* s, bool on, bool locked, uint32_t color) {
+  const int x = midX(r), y = r.y + 25;
+  frame.fillSmoothCircle(x, y, 20, on ? color : CAP);
+  text(s, x, y, medium, on ? INK : PAPER);
+  if (locked) dot(x, y + 25, 2, color);  // tapped on, rather than held
+}
+
+static void barText(int i, int n, const std::string& s, uint32_t color = PAPER) { text(s, midX(barRect(i, n)), 14, small, color); }
+static void drawMenuIcon() { for (int i = -1; i <= 1; i++) line(18, 14 + i * 5, 32, 14 + i * 5, 1.8f, PAPER); }
+static void drawBack() {
+  line(18, 14, 32, 14, 1.8f, PAPER);
+  line(18, 14, 23, 9, 1.8f, PAPER);
+  line(18, 14, 23, 19, 1.8f, PAPER);
+}
+static void drawPlayStop(int x, bool enabled) {
+  if (seqClock.running) frame.fillSmoothRoundRect(x - 5, 9, 11, 11, 2, VOLT);
+  else frame.fillTriangle(x - 4, 8, x - 4, 20, x + 7, 14, enabled ? PAPER : RULE);
+}
+
+static std::string suffixOf(const Chord& c, const Key& k) { return chordName(c, k).substr(noteName(c.root, k).size()); }
+
+static float stepProgress() { return constrain((seqClock.sub + 1 - int32_t(seqClock.next - micros()) / float(sixteenthMicros(songs[playing].bpm))) / playingSubs(), 0.f, 1.f); }
+
+// Each sound as a little waveform: its shape, and how it fades
+static void drawWave(float x, float y, float w, float h, Sound s, float width, uint32_t color) {
+  static const float FADE[] = {0, 1.6f, 4, .4f, 0, 0, 2.4f, 0};
+  const int points = w;
+  float px = x, py = y;
+  for (int i = 0; i <= points; i++) {
+    const float t = float(i) / points, cycles = t * (s == BELL ? 5 : 3), p = cycles - int(cycles);
+    float v = sinf(cycles * TWO_PI);
+    if (s == SAW) v = 1 - 2 * p;
+    if (s == PLUCK) v = p < .5f ? 4 * p - 1 : 3 - 4 * p;
+    if (s == CHIP) v = p < .5f ? 1 : -1;
+    if (s == ORGAN) v = (v + .7f * sinf(cycles * 2 * TWO_PI)) / 1.4f;
+    if (s == PAD) v *= sinf(t * PI);
+    v *= expf(-t * FADE[s]);
+    const float qx = x + t * w, qy = y - v * h;
+    if (i) line(px, py, qx, qy, width, color);
+    px = qx; py = qy;
+  }
+}
+static void drawPlainIcon(int x, int y, int w, float k, uint32_t c) {
+  if (w == CHORD) for (int i = -1; i <= 1; i++) line(x, y + i * 4 * k, x + 12 * k, y + i * 4 * k, 1.4f * k, c);
+  if (w == STRUM) for (int i = 0; i < 3; i++) line(x + i * 3 * k, y + (4 - i * 4) * k, x + (8 + i * 3) * k, y + (4 - i * 4) * k, 1.4f * k, c);
+  if (w == ARP) for (int i = 0; i < 4; i++) dot(x + (1 + i * 4) * k, y + (4 - i * 3) * k, 1.5f * k, c);
+}
+
+static void drawPlayBar() {
+  drawMenuIcon();
+  barText(1, 5, keyName(key()));
+  if (way < PLAIN) {
+    drawPlainIcon(131, 14, way, 1, MUTED);
+    text(wayName(way), 149, 14, small, PAPER, LEFT);
+  } else {
+    barText(2, 5, wayName(way));
+  }
+  drawWave(196, 14, 16, 5, sound, 1.3f, MUTED);
+  text(SOUND_NAMES[sound], 218, 14, small, PAPER, LEFT);
+  drawPlayStop(290, song().length() || song().beat);
+}
+
+static bool sounding() { return degree >= 0 || seqDegree >= 0; }
+
+static void drawChordView() {
+  const int cx = pads ? 31 : 58, cy = pads ? 56 : 70, r = pads ? 21 : 34;
+  if (!hasShown) {
+    for (int i = 0; i < 12; i++) dot(cx + cosf(i * TWO_PI / 12) * r, cy + sinf(i * TWO_PI / 12) * r, 1.2f, RULE);
+    if (pads) text("play a chord", 66, 56, medium, MUTED, LEFT);
+    return;
+  }
+  chordViewDraw(cx, cy, r, sounding(), motion);
+  const std::string root = noteName(shown.root, shownKey), suffix = suffixOf(shown, shownKey);
+  const int x = pads ? 66 : 5, y = pads ? 56 : 124, right = pads ? 184 : 119;
+  text(root, x, y, large, PAPER, LEFT);
+  const int sx = x + 3 + textWidth(root, large);
+  text(suffix, sx, y + 6, sx + textWidth(suffix, medium) < right ? medium : small, PAPER, LEFT);
+  if (pads) voicingDraw(188, 50, 128, false, shown, shownVoicing, sounding());
+  else voicingDraw(121, 32, 104, true, shown, shownVoicing, sounding());
+}
+
+static void drawSeqBar() {
+  drawMenuIcon();
+  drawPlayStop(80, song().length() || song().beat);
+  static const char* EDITS[] = {"rest", "hold", "del"};
+  for (int i = 0; i < 3; i++) barText(2 + i, 6, EDITS[i], cursor >= 0 ? PAPER : RULE);
+  barText(5, 6, std::string(1, 'A' + slot) + " " + std::to_string(song().bpm));
+}
+
+static void drawSteps() {
+  const Sequence& q = song();
+  const int length = q.length();
+  for (int i = 0; i < SEQ_STEPS; i++) {
+    const Rect r = stepRect(i);
+    const Step& st = q.steps[i];
+    const bool on = songRunning() && playing == slot && seqClock.step == i;
+    const uint32_t ink = on ? INK : PAPER;
+    if (i == cursor) {
+      frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 5, PAPER);
+      frame.fillSmoothRoundRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 3, on ? VOLT : i < length ? CAP : BLACK_);
+    } else if (on || i < length) {
+      frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 5, on ? VOLT : CAP);
+    }
+    const int x = midX(r), y = midY(r);
+    if (st.kind == PLAY_CHORD) {
+      const Chord c = buildChord(q.key, st.degree, st.type, st.exts);
+      const std::string suffix = suffixOf(c, q.key);
+      text(noteName(c.root, q.key), x, y - 8, medium, ink);
+      if (textWidth(suffix, small) <= r.w) text(suffix, x, y + 9, small, ink);  // rare stacks don't fit
+    } else if (st.kind == HOLD) {
+      line(r.x + 5, y, r.x + r.w - 6, y, 2, ink);
+    } else if (st.kind == REST) {
+      ring(x, y, 4, 1.6f, on ? INK : MUTED);
+    } else {
+      dot(x, y, 1.6f, on ? INK : RULE);
+    }
+    if (on && motion) line(r.x + 5, r.y + r.h - 5, r.x + 5 + (r.w - 11) * stepProgress(), r.y + r.h - 5, 2, INK);
+  }
+}
+
+static bool pendulumSwings() { return motion && (seqClock.running || (tempoTouched && millis() - tempoTouched < 4000)); }
+static void drawPendulum() {
+  const float beat = seqClock.running ? (seqClock.step + stepProgress()) * playingSubs() / 4
+                                      : (millis() - tempoTouched) * song().bpm / 60000.f;
+  const float a = pendulumSwings() ? .62f * cosf(beat * PI) : 0;
+  const float x = 68 + sinf(a) * 62, y = 30 + cosf(a) * 62;
+  line(68, 30, x, y, 1.6f, MUTED);
+  dot(x, y, 7, pendulumSwings() ? VOLT : PAPER);
+  text(std::to_string(song().bpm), 68, 124, large, PAPER);
+}
+
+// The pattern as a grid, a row for each drum it uses, with the sixteenth being played picked out
+static void drawBeatTile(int b) {
+  const Beat& beat = BEAT_LIST[b];
+  const Rect r = padRect(b);
+  const bool on = song().beat == b;
+  frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+  text(beat.name, midX(r), r.y + 60, small, on ? INK : PAPER);
+  const bool live = on && motion && seqClock.running && playing == slot;
+  const int now = live ? playingSixteenth() % beat.length() : 0, bar = now / 16 * 16;
+  int rows = 0, y = r.y + 12;
+  for (auto* h : beat.hits) rows += h != nullptr;
+  if (!rows) { line(midX(r) - 8, r.y + 28, midX(r) + 8, r.y + 28, 2, on ? INK : MUTED); return; }
+  y += (4 - rows) * 5;
+  for (int d = 0; d < DRUM_COUNT; d++) {
+    if (!beat.hits[d]) continue;
+    for (int i = 0; i < 16; i++) {
+      const int loud = beat.at(d, bar + i), x = r.x + 8 + i * 4, size = loud ? 3 : 1;
+      if (live && bar + i == now) frame.fillRect(x - 1, y - 3, 5, 9, VOLT_PALE);
+      frame.fillRect(x + (size == 1), y + (size == 1), size, size,
+                     on ? (loud == 2 ? INK : loud ? 0x4a6600U : VOLT_DIM) : loud == 2 ? PAPER : loud ? MUTED : RULE);
+    }
+    y += 9;
+  }
+}
+
+static int patternCell() { return playingSixteenth() % CELLS; }
+
+// How a chord is played, as a tile: a line for each note, as long as it lasts
+static void drawWayTile(int w) {
+  const Rect r = menuRect(w);
+  const bool on = way == w;
+  const uint32_t c = on ? INK : PAPER;
+  const Pattern* p = patternOf(w);
+  if (w >= MINE && p->empty()) {
+    frame.drawRoundRect(r.x, r.y, r.w, r.h, 6, RULE);
+    line(midX(r) - 7, r.y + 25, midX(r) + 7, r.y + 25, 2, MUTED);
+    line(midX(r), r.y + 18, midX(r), r.y + 32, 2, MUTED);
+  } else {
+    frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+    if (!p) drawPlainIcon(midX(r) - 12, r.y + 25, w, 2, c);
+  }
+  text(wayName(w), midX(r), r.y + 54, small, c);
+  if (!p) return;
+  const int now = on && motion && seqClock.running && !drumsOnly ? patternCell() : -1;
+  if (now >= 0) frame.fillRect(r.x + 7 + now * 4, r.y + 7, 3, 37, VOLT_PALE);
+  for (int l = 0; l < LANES; l++)
+    for (int i = 0; i < CELLS; i++)
+      if (p->at(l, i) == 'x') frame.fillRect(r.x + 7 + i * 4, r.y + 8 + l * 6, (p->noteEnd(l, i) - i) * 4 + 3, l == WHOLE ? 5 : 3, c);
+}
+
+static Rect playheadRect() { return {0, BAR_H, SCREEN_W, CELLS_Y - BAR_H - 1}; }
+static void drawPlayhead() {
+  if (!seqClock.running) return;
+  const int col = patternCell() - halfShown * CELLS_SHOWN;
+  if (col >= 0 && col < CELLS_SHOWN) frame.fillRect(cellRect(0, col).x, BAR_H + 1, CELL_W - 2, 3, VOLT);
+}
+
+// The display: the only part that animates
+static Rect viewRect() {
+  if (screen == PATTERNS) return menuRect(way);
+  if (screen == PATTERN_EDIT) return playheadRect();
+  if (screen == BEAT) return padRect(song().beat);
+  if (pads && screen != SEQ_SETUP) return {0, BAR_H, SCREEN_W, PADS_Y - BAR_H - 2};
+  return {0, BAR_H, GRID_X - 2, KEYS_Y - BAR_H - 2};
+}
+static void drawView() {
+  if (screen == PLAY) drawChordView();
+  if (screen == SEQ) drawSteps();
+  if (screen == SEQ_SETUP) drawPendulum();
+  if (screen == BEAT) drawBeatTile(song().beat);
+  if (screen == PATTERNS) drawWayTile(way);
+  if (screen == PATTERN_EDIT) drawPlayhead();
+}
+static bool viewMoving() {
+  if (!motion) return false;
+  if (screen == PLAY) return hasShown && chordViewMoving(sounding());
+  if (screen == SEQ) return songRunning() && playing == slot;
+  if (screen == PATTERNS) return songRunning() && way >= PLAIN;
+  if (screen == PATTERN_EDIT) return seqClock.running;
+  if (screen == BEAT) return seqClock.running && song().beat && playing == slot;
+  return screen == SEQ_SETUP && (seqClock.running || (tempoTouched && millis() - tempoTouched < 4200));
+}
+
+static uint32_t shade(ChordType t) { return t == MIN ? KEY_MID : t == DIM ? KEY_DARK : KEY_LIGHT; }  // darker = sadder
+
+static void drawTypePad() {
+  const Rect r = padRect(TYPE_PAD);
+  keycap(r, CAP, typePage(), PAPER);
+  const uint32_t ink = typePage() ? INK : PAPER;
+  std::string set;
+  if (activeType() != AUTO) set = TYPE_NAMES[activeType() - 1];
+  for (int i = 0; i < 4; i++) if (activeExts() >> i & 1) set += (set.empty() ? "" : " ") + std::string(EXT_NAMES[i]);
+  text(typePage() ? "done" : "type", midX(r), r.y + (set.empty() ? 35 : 24), medium, ink);
+  if (!set.empty()) text(textWidth(set, small) < r.w - 4 ? set : "lots", midX(r), r.y + 48, small,
+                         typePage() ? INK : activeType() != AUTO ? VOLT : AMBER);
+}
+
+static void drawPads() {
+  const ChordType type = activeType();
+  const uint8_t exts = activeExts();
+  drawTypePad();
+  if (typePage()) {
+    for (int i = 0; i < 4; i++) {
+      const bool on = type == i + 1, ext = exts >> i & 1;
+      Rect r = padRect(i);
+      keycap(r, CAP, on);
+      text(TYPE_NAMES[i], midX(r), midY(r) - 2, medium, on ? INK : PAPER);
+      r = smallPadRect(i);
+      keycap(r, CAP, ext, AMBER);
+      text(EXT_NAMES[i], midX(r), midY(r) - 2, medium, ext ? INK : PAPER);
+    }
+    return;
+  }
+  for (int i = 0; i < 7; i++) {
+    const Rect r = padRect(i);
+    const bool on = degree == i || (seqDegree == i && playing == slot);
+    const Chord c = buildChord(key(), i, type, exts);
+    const std::string suffix = suffixOf(c, key());
+    const int sink = on ? 3 : 0;
+    keycap(r, shade(c.type), on);
+    text(noteName(c.root, key()), r.x + 9, r.y + 24 + sink, large, INK, LEFT);
+    text(suffix, r.x + 9, r.y + 54 + sink, textWidth(suffix, medium) < r.w - 12 ? medium : small, INK, LEFT);
+  }
+}
+
+static void drawKeys() {
+  const ChordType type = activeType();
+  const uint8_t exts = activeExts();
+  for (int i = 0; i < 4; i++) {
+    roundButton(gridRect(i, 0), TYPE_NAMES[i], type == i + 1, latchedType == i + 1, VOLT);
+    roundButton(gridRect(i, 1), EXT_NAMES[i], exts >> i & 1, latchedExts >> i & 1, AMBER);
+  }
+  for (int i = 0; i < 7; i++) {
+    const Rect r = pianoRect(i);
+    const bool on = degree == i || (seqDegree == i && playing == slot);
+    const Chord c = buildChord(key(), i, type, exts);
+    const std::string suffix = suffixOf(c, key());
+    const int sink = on ? 3 : 0;
+    keycap(r, shade(c.type), on);
+    text(noteName(c.root, key()), midX(r), r.y + 30 + sink, medium, INK);
+    if (textWidth(suffix, small) <= r.w - 2) text(suffix, midX(r), r.y + 74 + sink, small, INK);  // else see the display
+  }
+}
+
+static void drawMenu() {
+  static const char* NAMES[] = {"pads", "keys", "sequence", "setup", "songs", "ideas", "pattern", "beat", "sounds", "files", "key", "about"};
+  drawBack();
+  text(std::string("song ") + char('A' + slot), 290, 14, small, MUTED);
+  const int here = home == SEQ ? 2 : pads ? 0 : 1;
+  for (int i = 0; i < 12; i++) {
+    const Rect r = menuRect(i);
+    const bool on = i == here;
+    const uint32_t c = on ? INK : PAPER, a = on ? INK : VOLT;
+    const int x = midX(r), y = r.y + 25;
+    frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+    text(NAMES[i], x, r.y + 55, small, c);
+    switch (i) {
+      case 0: for (int k = 0; k < 6; k++) frame.fillSmoothRoundRect(x - 20 + k % 3 * 14, y - 13 + k / 3 * 14, 12, 12, 2, k == 1 ? a : c); break;
+      case 1: for (int k = 0; k < 5; k++) frame.fillSmoothRoundRect(x - 22 + k * 9, y - 15, 7, 30, 2, k == 3 ? a : c); break;
+      case 2: for (int k = 0; k < 4; k++) dot(x - 18 + k * 12, y + (k % 2 ? 7 : -7), 4, k == 2 ? a : c);
+              line(x - 18, y - 7, x - 6, y + 7, 1.4f, c); line(x - 6, y + 7, x + 6, y - 7, 1.4f, c); line(x + 6, y - 7, x + 18, y + 7, 1.4f, c);
+              dot(x + 6, y - 7, 4, a); break;
+      case 3: for (int k = 0; k < 3; k++) { line(x - 17, y - 10 + k * 10, x + 17, y - 10 + k * 10, 1.8f, c); dot(x - 8 + k * 8, y - 10 + k * 10, 4, a); } break;
+      case 6: for (int k = 0; k < 4; k++) { const int at = x - 20 + k * 11; frame.fillSmoothRoundRect(at, y - 13, 6, 12, 2, k == 1 ? a : c); frame.fillSmoothRoundRect(at + 4, y + 4, 6, 8, 2, c); } break;
+      case 4: ring(x, y, 17, 1.8f, c); ring(x, y, 9, 1.4f, c); dot(x, y, 3.5f, a); break;
+      case 5: frame.fillSmoothRoundRect(x - 16, y - 16, 33, 33, 6, c);
+              for (int k = 0; k < 5; k++) dot(x + (k % 2 ? 8 : -8) * (k < 4), y + (k < 2 ? -8 : 8) * (k < 4), k == 4 ? 4 : 2.8f, k == 4 ? a : CAP); break;
+      case 7: line(x - 8, y - 16, x + 8, y - 16, 1.8f, c); line(x - 8, y - 16, x - 15, y + 16, 1.8f, c); line(x + 8, y - 16, x + 15, y + 16, 1.8f, c);
+              line(x - 15, y + 16, x + 15, y + 16, 1.8f, c); line(x, y + 10, x + 12, y - 11, 2, a); dot(x + 8, y - 4, 3.5f, a); break;
+      case 8: drawWave(x - 24, y, 48, 13, WARM, 2, a); break;
+      case 9: for (int k = 0; k < 3; k++) line(x - 17, y - 10 + k * 10, x + 17, y - 10 + k * 10, 6, k == 1 ? a : c); break;
+      case 10: text(noteName(key().tonic, key()) + (key().minor ? "m" : ""), x, y, large, a); break;
+      case 11: picture(HEAD, x - HEAD.w / 2, r.y + 8); break;
+    }
+  }
+}
+
+static void drawSounds() {
+  drawBack();
+  for (int i = 0; i < SOUND_COUNT; i++) {
+    const Rect r = tileRect(i);
+    const bool on = sound == i;
+    frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+    drawWave(r.x + 12, r.y + 40, r.w - 24, 16, Sound(i), 2, on ? INK : PAPER);
+    text(SOUND_NAMES[i], midX(r), r.y + 82, medium, on ? INK : PAPER);
+  }
+}
+
+// As many chord names as fit, starting at step i and leaving i at the first that didn't
+static std::string chordList(const Sequence& q, int& i, int width) {
+  std::string s;
+  for (; i < q.length(); i++) {
+    const Step& st = q.steps[i];
+    if (st.kind != PLAY_CHORD) continue;
+    const std::string more = s + (s.empty() ? "" : "  ") + chordName(buildChord(q.key, st.degree, st.type, st.exts), q.key);
+    if (textWidth(more, small) > width) break;
+    s = more;
+  }
+  return s;
+}
+
+static void drawSongs() {
+  drawMenuIcon();
+  for (int i = 0; i < PRESET_GROUPS; i++) barText(1 + i, 6, PRESET_GROUP_NAMES[i], group == i ? VOLT : PAPER);
+  text(confirming == &REPLACE ? std::string("replace ") + char('A' + slot) + "?" : "use this", 266, 14, small,
+       preset < 0 ? RULE : confirming == &REPLACE ? VOLT : PAPER);
+  for (int i = 0; i < PRESETS_PER_GROUP; i++) {
+    const int p = group * PRESETS_PER_GROUP + i;
+    const Rect r = songRect(i);
+    const bool on = preset == p;
+    const Sequence q = PRESETS[p].build(key().tonic);
+    frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
+    text(PRESETS[p].name, r.x + 10, r.y + 23, medium, on ? INK : PAPER, LEFT);
+    int from = 0;
+    text(chordList(q, from, r.w - 18), r.x + 10, r.y + 47, small, on ? INK : MUTED, LEFT);
+  }
+}
+
+static void drawStepper(const Rect& r, bool plus) {
+  keycap(r, KEY_LIGHT, false);
+  const int x = midX(r), y = midY(r) - 2;
+  line(x - 9, y, x + 9, y, 2.4f, INK);
+  if (plus) line(x, y - 9, x, y + 9, 2.4f, INK);
+}
+
+static void drawBeats() {
+  drawBack();
+  drawPlayStop(80, song().length() || song().beat);
+  text(std::string("song ") + char('A' + slot), 290, 14, small, MUTED);
+  drawStepper(beatTempoRect(0), false);
+  drawStepper(beatTempoRect(2), true);
+  text(std::to_string(song().bpm), midX(beatTempoRect(1)), midY(beatTempoRect(1)), large, PAPER);
+  const Rect tap = beatTempoRect(3);
+  keycap(tap, KEY_LIGHT, false);
+  text("tap", midX(tap), midY(tap) - 2, medium, INK);
+  for (int i = 0; i < BEATS; i++) drawBeatTile(i);
+}
+
+static void drawPatterns() {
+  drawBack();
+  drawPlayStop(80, true);
+  const bool canEdit = way >= MINE || (way >= PLAIN && freeMine() >= 0);
+  text(way >= MINE || way < PLAIN ? "edit" : "edit a copy", 266, 14, small, canEdit ? PAPER : RULE);
+  for (int i = 0; i < WAYS; i++) drawWayTile(i);
+}
+
+static void drawPatternEdit() {
+  static const char* LANE_NAMES[] = {"all", "4", "3", "2", "1", "bass"};
+  const Pattern& p = mine[way - MINE];
+  drawBack();
+  drawPlayStop(80, true);
+  barText(2, 6, "1 - 2", halfShown ? PAPER : VOLT);
+  barText(3, 6, "3 - 4", halfShown ? VOLT : PAPER);
+  text(confirming == &WIPE ? "sure?" : "clear", 266, 14, small, confirming == &WIPE ? VOLT : p.empty() ? RULE : PAPER);
+  for (int l = 0; l < LANES; l++) {
+    text(LANE_NAMES[l], 19, midY(cellRect(l, 0)), small, PAPER);
+    for (int i = 0; i < CELLS_SHOWN; i++) {
+      const Rect r = cellRect(l, i);
+      frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 4, i % 4 ? 0x1b1b1aU : CAP);  // the beats stand out
+    }
+    for (int i = 0; i < CELLS_SHOWN; i++) {
+      const int cell = halfShown * CELLS_SHOWN + i;
+      const bool strikes = p.at(l, cell) == 'x', carriesOn = !i && p.at(l, cell) == '-';  // from the other half
+      if (!strikes && !carriesOn) continue;
+      const int last = min(p.noteEnd(l, cell), halfShown * CELLS_SHOWN + CELLS_SHOWN - 1);
+      const Rect r = cellRect(l, i);
+      const int w = (last - cell) * CELL_W + r.w;
+      frame.fillSmoothRoundRect(r.x, r.y, w, r.h, 4, VOLT);
+      if (strikes) line(r.x + 7, r.y + 8, r.x + 7, r.y + r.h - 9, 2.4f, INK);
+      else frame.fillRect(r.x - 1, r.y, 6, r.h, VOLT);
+    }
+  }
+}
+
+static void drawGenerate() {
+  const Sequence& q = songs[IDEA];
+  drawMenuIcon();
+  drawPlayStop(80, true);
+  text("tap to keep", 155, 14, small, MUTED);
+  text(confirming == &REPLACE ? std::string("replace ") + char('A' + slot) + "?" : "use this", 266, 14, small, confirming == &REPLACE ? VOLT : PAPER);
+  for (int i = 0; i < ideaCount; i++) {
+    const Rect r = ideaRect(i, ideaCount);
+    const Step& st = q.steps[i];
+    const bool kept = keeping >> i & 1, on = seqClock.running && playing == IDEA && seqClock.step == i;
+    const uint32_t ink = on || kept ? INK : PAPER;
+    frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : kept ? KEY_LIGHT : CAP);
+    if (kept) dot(r.x + r.w - 9, r.y + 9, 3, on ? INK : VOLT);
+    if (st.kind == HOLD) { line(r.x + 10, midY(r), r.x + r.w - 11, midY(r), 2, ink); continue; }
+    const Chord c = buildChord(q.key, st.degree, st.type, st.exts);
+    const std::string root = noteName(c.root, q.key), suffix = suffixOf(c, q.key);
+    if (ideaCount > 4) {
+      const lgfx::VLWfont& font = textWidth(root + suffix, medium) < r.w - 10 ? medium : small;
+      text(root + suffix, midX(r), midY(r), font, ink);
+    } else {
+      text(root, midX(r), midY(r) - 14, large, ink);
+      text(suffix, midX(r), midY(r) + 18, textWidth(suffix, medium) < r.w - 8 ? medium : small, ink);
+    }
+  }
+  for (int i = 0; i < STYLE_COUNT; i++) cap(styleRect(i), STYLE_NAMES[i], style == i);
+  keycap(NEW_BUTTON, KEY_LIGHT, false);
+  text("new chords", midX(NEW_BUTTON), midY(NEW_BUTTON) - 2, medium, INK);
+  frame.fillSmoothRoundRect(COUNT_BUTTON.x, COUNT_BUTTON.y, COUNT_BUTTON.w, COUNT_BUTTON.h, 6, CAP);
+  text(std::to_string(ideaCount), midX(COUNT_BUTTON), COUNT_BUTTON.y + 21, medium, PAPER);
+  text("steps", midX(COUNT_BUTTON), COUNT_BUTTON.y + 42, small, MUTED);
+}
+
+static void drawFiles() {
+  drawMenuIcon();
+  static const char* ACTIONS[] = {"load", "save", "del"};
+  for (int i = 0; i < 3; i++) barText(1 + i, 7, ACTIONS[i], fileAction == i ? VOLT : PAPER);
+  barText(4, 7, store == CARD ? "card" : "board");
+  for (int i = 5; i < 7; i++) {
+    const int x = midX(barRect(i, 7)), d = i == 5 ? -4 : 4;
+    line(x + d, 14, x - d, 8, 1.8f, PAPER);
+    line(x + d, 14, x - d, 20, 1.8f, PAPER);
+  }
+  if (!storeOk) {
+    text(store == CARD ? "No SD card" : "Storage not working", 160, 118, medium, PAPER);
+    if (store == CARD) text("Put one in (FAT32), then tap card twice", 160, 144, small, MUTED);
+    return;
+  }
+  for (int i = 0; i < FILES_PER_PAGE; i++) {
+    const Rect r = fileRect(i);
+    const Sequence& q = listing[i];
+    const bool used = q.length(), sure = confirming == &q;
+    if (used) frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, sure ? VOLT : CAP);
+    else if (fileAction == SAVE) frame.drawRoundRect(r.x, r.y, r.w, r.h, 6, RULE);
+    const uint32_t c = sure ? INK : used ? PAPER : RULE;
+    text(std::to_string(page * FILES_PER_PAGE + i + 1), r.x + 8, r.y + 13, small, sure ? INK : MUTED, LEFT);
+    if (sure) { text(fileAction == DELETE_ ? "delete?" : "replace?", midX(r), r.y + 34, small, c); continue; }
+    int from = 0;
+    for (int row = 0; row < 2; row++) text(chordList(q, from, r.w - 12), r.x + 8, r.y + 28 + row * 16, small, c, LEFT);
+  }
+  if (choosingMidi()) {
+    const std::string played = way == CHORD ? "midi as played" : way >= PLAIN ? "midi with pattern" : "midi with " + wayName(way);
+    for (int i = 0; i < 2; i++) {
+      const Rect r = midiRect(i);
+      const bool on = midiAsPlayed == i;
+      frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? PAPER : CAP);
+      text(i ? played : "midi as chords", midX(r), midY(r), small, on ? INK : PAPER);
+    }
+  } else {
+    text("page " + std::to_string(page + 1) + " of " + std::to_string(libraryPlaces(store) / FILES_PER_PAGE), 160, 222, small, MUTED);
+  }
+}
+
+static void drawKeyPicker() {
+  drawBack();
+  text(keyName(key()), 290, 14, small, PAPER);
+  cap(qualityRect(0), "major", !key().minor);
+  cap(qualityRect(1), "minor", key().minor);
+  for (int i = 0; i < 7; i++) {
+    Rect r = pianoRect(i);
+    keycap(r, KEY_LIGHT, key().tonic == WHITE_KEYS[i]);
+    text(noteName(WHITE_KEYS[i], key()), midX(r), r.y + 74, medium, INK);
+    if (!hasBlackAfter(i)) continue;
+    r = blackRect(i);
+    const bool on = key().tonic == WHITE_KEYS[i] + 1;
+    keycap(r, CAP, on);
+    text(noteName(WHITE_KEYS[i] + 1, key()), midX(r), midY(r), medium, on ? INK : PAPER);
+  }
+}
+
+static void drawSetup() {
+  drawBack();
+  barText(3, 4, confirming == &CLEAR ? "sure?" : std::string("clear ") + char('A' + slot),
+          confirming == &CLEAR ? VOLT : song().length() ? PAPER : RULE);
+  for (int i = 0; i < 2; i++) drawStepper(tempoRect(i), i);
+  text(std::string("beat: ") + BEAT_LIST[song().beat].name, 160, 14, small, PAPER);
+  text("beats a step", 6, midY(beatsRect(0)), small, PAPER, LEFT);
+  text("song", 6, midY(slotRect(0)), small, PAPER, LEFT);
+  for (int i = 0; i < 4; i++) {
+    cap(beatsRect(i), BEATS_NAMES[i], song().eighths == STEP_EIGHTHS[i]);
+    cap(slotRect(i), std::string(1, 'A' + i), slot == i);
+    if (songs[i].length()) dot(midX(slotRect(i)), slotRect(i).y + 38, 2, slot == i ? INK : MUTED);
+  }
+}
+
+static void drawAbout() {
+  drawBack();
+  picture(LOGO_SMALL, 10, 62);
+  text("Made by", 164, 64, medium, PAPER, LEFT);
+  text("FintonLabs", 164, 88, medium, PAPER, LEFT);
+  text("fintonlabs.com", 164, 112, small, MUTED, LEFT);
+  text("version 0.7", 164, 130, small, MUTED, LEFT);
+  cap(MOTION_BUTTON, motion ? "motion on" : "motion off", motion);
+  cap(MIDI_BUTTON, midiEnabled() ? "midi out on" : "midi out off", midiEnabled());
+}
+
+static void drawAll() {
+  frame.fillScreen(BLACK_);
+  switch (screen) {
+    case PLAY: drawPlayBar(); break;
+    case SEQ: drawSeqBar(); break;
+    case SEQ_SETUP: drawSetup(); break;
+    case MENU: drawMenu(); break;
+    case SOUNDS: drawSounds(); break;
+    case SONGS: drawSongs(); break;
+    case GENERATE: drawGenerate(); break;
+    case BEAT: drawBeats(); break;
+    case PATTERNS: drawPatterns(); break;
+    case PATTERN_EDIT: drawPatternEdit(); break;
+    case FILES: drawFiles(); break;
+    case KEY_PICKER: drawKeyPicker(); break;
+    case ABOUT: drawAbout(); break;
+  }
+  if (screen == PLAY || screen == SEQ) { if (pads) drawPads(); else drawKeys(); }
+  drawView();
+}
+
+bool uiBegin() {
+  prefs.begin("chords");
+  pads = prefs.getBool("pads", true);
+  for (int i = 0; i < MINE_COUNT; i++) {
+    const String name = String("mine") + i;
+    if (prefs.isKey(name.c_str())) fromText(prefs.getString(name.c_str()).c_str(), mine[i]);
+  }
+  way = prefs.getUChar("mode", CHORD) % WAYS;
+  sound = Sound(prefs.getUChar("sound", WARM) % SOUND_COUNT);
+  motion = prefs.getBool("motion", true);
+  midiSetEnabled(prefs.getBool("midiOut", true));
+  midiAsPlayed = prefs.getBool("midiPlayed", false);
+  slot = prefs.getUChar("slot", 0) % SLOTS;
+  for (int i = 0; i < SLOTS; i++) {
+    const String name = String("song") + i;
+    if (prefs.isKey(name.c_str())) fromText(prefs.getString(name.c_str()).c_str(), songs[i]);
+    else songs[i].key = {uint8_t(prefs.getUChar("tonic", 0) % 12), prefs.getBool("minor", false)};  // as set in version 0.1
+  }
+  playing = slot;
+  chooseWay(way);
+  synthSetSound(sound);
+  useTempo();
+  if (!screenBegin()) return false;
+  frame.fillScreen(BLACK_);
+  picture(LOGO, (SCREEN_W - LOGO.w) / 2, (SCREEN_H - LOGO.h) / 2);
+  screenPush();
+  splashUntil = millis() + 1800;
+  return true;
+}
+
+// Drawing blocks this core, so only start when the next note is far enough off
+static bool roomFor(int32_t us) {
+  return (!seqClock.running || int32_t(seqClock.next - micros()) > us) && playerQuietFor() > uint32_t(us);
+}
+
+void uiDraw() {
+  static uint32_t lastFrame = 0;
+  const uint32_t began = micros();
+  if (splashUntil) {
+    if (int32_t(millis() - splashUntil) < 0) return;
+    splashUntil = 0;
+  }
+  if (dirty) {
+    if (!roomFor(50000)) return;
+    dirty = false;
+    drawAll();
+    screenPush();
+    drawUs = max(drawUs, micros() - began);
+  } else if (millis() - lastFrame >= 30 && viewMoving() && roomFor(15000)) {
+    const Rect v = viewRect();
+    frame.setClipRect(v.x, v.y, v.w, v.h);
+    frame.fillRect(v.x, v.y, v.w, v.h, BLACK_);
+    drawView();
+    frame.clearClipRect();
+    screenPush(v);
+    frames++;
+    frameUs = max(frameUs, micros() - began);
+  } else {
+    return;
+  }
+  lastFrame = millis();
+}
+
+void uiScreenshot() {
+  const uint8_t* p = (const uint8_t*)frame.getBuffer();
+  Serial.printf("SHOT %d\n", SCREEN_W * SCREEN_H * 2);
+  for (int i = 0; i < SCREEN_W * SCREEN_H * 2; i += 512) { Serial.write(p + i, 512); Serial.flush(); }
+}
