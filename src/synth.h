@@ -17,3 +17,6 @@ void synthSetTone(float t);    // 1 is open, 0 is dark: the tilt filter
 void synthSetTempo(int bpm);   // the echo repeats on the dotted eighth
 struct SynthStats { uint32_t worstUs, budgetUs; float peak; };
 SynthStats synthStats();  // since the last call
+// The last n samples of the output at half rate (n up to 600), started where the wave rises through zero so that it
+// stands still on screen. For the oscilloscope; it reads the audio task's buffer without locking, which only ever tears.
+void synthScope(float* out, int n);

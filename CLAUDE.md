@@ -26,7 +26,7 @@ python tools/console.py /dev/cu.usbmodem7C0C5F4900901 reset "t 1 25 190 2 120 60
 `t id x y [id x y ...]` is the complete set of fingers down; `t` alone lifts them all. Screenshots come from the sprite in
 memory, so they cannot reveal panel faults such as swapped colours or wrong rotation. Taking one blocks the loop for a
 fraction of a second, so ignore the "worst late" figure from `stats` after a `shot`. If someone is using the board, its
-real touches mix with the fake ones (the log shows real ones as `fingers`). `card` dumps the files on the SD card, once the
+real touches mix with the fake ones (the log shows real ones as `fingers`). `scope` prints what the stage's oscilloscope shows. `card` dumps the files on the SD card, once the
 files screen has been opened.
 
 Flashing restarts the board, and edits made while something plays are only saved once it stops. Run `stats` first and flash
@@ -46,6 +46,12 @@ esptool --port /dev/cu.usbmodem1101 write-flash 0x0 backup/factory-16mb.bin
 
 Input flows one way: `touch` -> `ui` -> `harmony` -> `player` -> `synth`. `screen` (panel, fonts, palette, antialiased
 shapes) and `chordview` (the animated ring) only draw.
+
+- **The stage** (tap the chord display on the play screen; any touch goes back) is the ring full screen, drawn every frame. A
+  frame costs about 22 ms to draw plus 16 ms to push the whole screen, so `roomFor` asks 42 ms for it. What doesn't move (ring,
+  note names, corners) is kept in a second PSRAM sprite and copied in; it is redrawn only when its text or notes change.
+  The oscilloscope reads `synthScope`, taken before the volume so it shows even when turned down.
+- `line`, `dot` and `ring` take an opacity, and only visit pixels near the shape: a long diagonal costs its length, not its box.
 
 - `harmony`, `seq`, `midifile`, `generate`, `pattern`, `beats.h` and `presets.h` are pure C++ with no Arduino headers, because the native tests compile them. Keep it so.
 - **Voicing is a floor, not an inversion number.** A chord is the lowest run of its tones at or above `floorNote`. The floor

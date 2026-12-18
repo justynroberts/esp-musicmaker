@@ -26,6 +26,12 @@ static void command(String s) {
       Serial.println(clockWrite(c) ? "time set" : "time NOT set");
     return;
   }
+  if (s == "scope") {  // what the stage's oscilloscope is showing
+    static float w[300];
+    synthScope(w, 300);
+    for (int i = 0; i < 300; i++) Serial.printf("%.3f%c", w[i], i % 20 == 19 ? '\n' : ' ');
+    return;
+  }
   if (s == "sensors") {
     Clock c;
     const bool ok = clockRead(c);

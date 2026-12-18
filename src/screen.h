@@ -29,7 +29,8 @@ int textWidth(const std::string& s, const lgfx::VLWfont& font);
 void text(const std::string& s, int x, int cy, const lgfx::VLWfont& font, uint32_t color, Align a = CENTRE);
 
 // Antialiased, with fractional positions so slow movement stays smooth. They honour the frame's clip rectangle.
-void line(float x0, float y0, float x1, float y1, float width, uint32_t color);
-void dot(float x, float y, float r, uint32_t color);
+// opacity below 1 lets what is underneath show through: for glows and fading trails.
+void line(float x0, float y0, float x1, float y1, float width, uint32_t color, float opacity = 1);
+void dot(float x, float y, float r, uint32_t color, float opacity = 1);
 void picture(const Picture& p, int x, int y);
-void ring(float x, float y, float r, float width, uint32_t color);
+void ring(float x, float y, float r, float width, uint32_t color, float opacity = 1);

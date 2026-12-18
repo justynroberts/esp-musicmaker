@@ -13,7 +13,9 @@ land on whole pixels and stay sharp. Interface words are lower case; chord
 names keep their case, because M7 and m7 differ.
 
 **The recognisable idea: the chord as a shape.** Its notes are joined up on a ring of twelve. Each kind of chord has its own
-outline, changing chord morphs one into the next, and the sides vibrate like strings when notes are struck.
+outline, changing chord morphs one into the next, and the sides vibrate like strings when notes are struck. On the stage
+the shape fills the screen and glows, each struck note sends out a ripple, a change leaves a brief trail, the ring swells on
+each beat, and the sound itself runs along the bottom as an oscilloscope. All of it stops with motion off.
 
 **Keys are shaded by mood.** Major is pale, minor grey, diminished dark, so the key's pattern shows at a glance.
 

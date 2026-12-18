@@ -23,7 +23,7 @@ static bool dirty = true;
 static uint32_t splashUntil = 0;  // the logo shows until then, or until a touch
 
 enum Screen : uint8_t { PLAY, SEQ, SEQ_SETUP, MENU, SOUNDS, SONGS, GENERATE, BEAT, PATTERNS, PATTERN_EDIT, FILES, KEY_PICKER, ABOUT,
-                        SETTINGS, CLOCK };
+                        SETTINGS, CLOCK, STAGE };
 static Screen screen = PLAY, home = PLAY;  // home: PLAY or SEQ, whichever was used last
 
 // PLAY and SEQ share two layouts under a bar of words:
@@ -693,6 +693,7 @@ static void pressedClock(Finger& f, int x, int y) {
 // Holding the display and tapping a pad puts the chord heard last onto it. Tapping it again flattens the root,
 // again sharpens it, and once more gives the pad back its own chord.
 static void assignPad(int i) {
+  for (auto& f : fingers) if (f.down && f.zone == Z_DISPLAY) f.usedInChord = true;  // so lifting it doesn't open the stage
   if (lastStep.kind != PLAY_CHORD) return;
   Step want = lastStep;
   want.shift = 0;
@@ -758,6 +759,7 @@ static void pressed(Finger& f, int x, int y) {
     case ABOUT: return go(SETTINGS_BUTTON.has(x, y) ? SETTINGS : MENU);
     case SETTINGS: return pressedSettings(x, y);
     case CLOCK: return pressedClock(f, x, y);
+    case STAGE: return go(PLAY);
     default: break;
   }
   if (y < BAR_H) {
@@ -820,6 +822,8 @@ static void released(Finger& f) {
     sound_(false);
   } else if (f.zone == Z_CELL) {
     if (!f.usedInChord) { mine[way - MINE].tap(f.idx, f.cell); changed(); }
+  } else if (f.zone == Z_DISPLAY) {
+    if (tap && screen == PLAY) go(STAGE);
   } else if (f.zone == Z_PAGE) {
     typePageLatched = tap && !typePageLatched;
   } else if (f.zone == Z_STEP || f.zone == Z_SOUND) {
@@ -1049,6 +1053,22 @@ static void drawPlayBar() {
 
 static bool sounding() { return degree >= 0 || seqDegree >= 0; }
 
+static void drawStage() {
+  StageInfo info;
+  info.key = shownKey;
+  info.spell = shown.spell;
+  if (hasShown) { info.name = rootName(shown, shownKey); info.suffix = suffixOf(shown, shownKey); }
+  else info.name = "";
+  info.top = keyName(key()) + "   " + SOUND_NAMES[sound];
+  info.right = std::string("song ") + char('A' + slot) + "  " + std::to_string(songs[seqClock.running ? playing : slot].bpm);
+  info.running = seqClock.running;
+  info.step = songRunning() ? seqClock.step : -1;
+  info.steps = songRunning() ? songs[playing].length() : 0;
+  const float beats = seqClock.running ? (seqClock.step + stepProgress()) * playingSubs() / 4 : 0;
+  info.beat = beats - floorf(beats);
+  chordStageDraw(info, sounding(), motion);
+}
+
 static void drawChordView() {
   if (displayHeld()) {
     const std::string name = lastStep.kind == PLAY_CHORD ? chordName(chordOf(key(), lastStep), key()) : "";
@@ -1186,6 +1206,7 @@ static void drawPlayhead() {
 static Rect viewRect() {
   if (screen == PATTERNS) return menuRect(way);
   if (screen == PATTERN_EDIT) return playheadRect();
+  if (screen == STAGE) return {0, 0, SCREEN_W, SCREEN_H};
   if (screen == BEAT) return padRect(song().beat);
   if (pads && screen != SEQ_SETUP) return {0, BAR_H, SCREEN_W, PADS_Y - BAR_H - 2};
   return {0, BAR_H, GRID_X - 2, KEYS_Y - BAR_H - 2};
@@ -1197,10 +1218,12 @@ static void drawView() {
   if (screen == BEAT) drawBeatTile(song().beat);
   if (screen == PATTERNS) drawWayTile(way);
   if (screen == PATTERN_EDIT) drawPlayhead();
+  if (screen == STAGE) drawStage();
 }
 static bool viewMoving() {
   if (!motion) return false;
   if (screen == PLAY) return hasShown && chordViewMoving(sounding());
+  if (screen == STAGE) return sounding() || seqClock.running || chordViewMoving(false);
   if (screen == SEQ) return songRunning() && playing == slot;
   if (screen == PATTERNS) return songRunning() && way >= PLAIN;
   if (screen == PATTERN_EDIT) return seqClock.running;
@@ -1527,7 +1550,7 @@ static void drawAbout() {
   text("Made by", 164, 64, medium, PAPER, LEFT);
   text("FintonLabs", 164, 88, medium, PAPER, LEFT);
   text("fintonlabs.com", 164, 112, small, MUTED, LEFT);
-  text("version 0.8", 164, 130, small, MUTED, LEFT);
+  text("version 0.9", 164, 130, small, MUTED, LEFT);
   cap(SETTINGS_BUTTON, "settings", false);
 }
 
@@ -1603,6 +1626,7 @@ static void drawAll() {
     case ABOUT: drawAbout(); break;
     case SETTINGS: drawSettings(); break;
     case CLOCK: drawClock(); break;
+    case STAGE: break;  // all of it is the view
   }
   if (screen == PLAY || screen == SEQ) { if (pads) drawPads(); else drawKeys(); }
   drawView();
@@ -1673,10 +1697,10 @@ void uiDraw() {
     drawAll();
     screenPush();
     drawUs = max(drawUs, micros() - began);
-  } else if (millis() - lastFrame >= 30 && viewMoving() && roomFor(15000)) {
+  } else if (millis() - lastFrame >= 30 && viewMoving() && roomFor(screen == STAGE ? 42000 : 15000)) {
     const Rect v = viewRect();
     frame.setClipRect(v.x, v.y, v.w, v.h);
-    frame.fillRect(v.x, v.y, v.w, v.h, BLACK_);
+    if (screen != STAGE) frame.fillRect(v.x, v.y, v.w, v.h, BLACK_);  // the stage lays its own backdrop
     drawView();
     frame.clearClipRect();
     screenPush(v);

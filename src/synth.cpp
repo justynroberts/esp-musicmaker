@@ -200,6 +200,10 @@ static inline float reverb(float x) {
   return out;
 }
 
+static constexpr int SCOPE = 1024;  // half rate: 46 ms
+static float scopeBuf[SCOPE];
+static volatile int scopeAt = 0;
+
 static void effects(float* mix) {
   if (echoClearing > 0 && echoBuf) {  // 2 kB a block: a whole memset of PSRAM takes 6 ms, twice the block
     const int n = min(echoClearing, 1024);
@@ -221,8 +225,20 @@ static void effects(float* mix) {
     }
     if (room) x += reverb(x) * .35f;
     if (filtered) { tone1 += toneK * (x - tone1); tone2 += toneK * (tone1 - tone2); x = tone2; }
+    if (i & 1) { scopeBuf[scopeAt] = x; scopeAt = (scopeAt + 1) % SCOPE; }  // before the volume, so turned down still shows
     mix[i] = x * gain;
   }
+}
+
+void synthScope(float* out, int n) {
+  n = constrain(n, 1, 600);
+  const int end = scopeAt, span = SCOPE - n - 8;
+  int start = (end - n + SCOPE) % SCOPE;
+  for (int back = 0; back < span - 200 && back < 400; back++) {  // the latest rising zero crossing that leaves n after it
+    const int i = (end - n - back + SCOPE * 2) % SCOPE, j = (i + SCOPE - 1) % SCOPE;
+    if (scopeBuf[j] < 0 && scopeBuf[i] >= 0) { start = i; break; }
+  }
+  for (int k = 0; k < n; k++) out[k] = scopeBuf[(start + k) % SCOPE];
 }
 
 static void audioTask(void*) {
