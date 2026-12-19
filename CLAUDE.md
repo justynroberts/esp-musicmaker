@@ -100,7 +100,7 @@ bootloader the chip's own USB serial appears instead, as `/dev/cu.usbmodem1101`.
 board, and `console.py`'s `reset` uses it.
 
 - `midiout` sends live MIDI: chords from `player`'s `start`/`stop` on channel 1 (bass on 2 if split), drums from
-  `hitDrums` on channel 10 as General MIDI notes, each ended 40 ms later by `midiTick`, tilt as CC 1, and MIDI clock (24 a
+  `hitDrums` on channel 10 as General MIDI notes, each ended 40 ms later by `midiTick`, tilt as CC 1 (127 level, falling as the filter closes, like the internal sound), and MIDI clock (24 a
   beat, always running at the current song's tempo) with Start and Stop as songs play, unless set to follow or off. It
   reads clock in too. Its switches are on menu > about > settings.
 - `blemidi` is the standard BLE MIDI service through Arduino's BLE library (NimBLE on core 0, beside the audio). Packets go

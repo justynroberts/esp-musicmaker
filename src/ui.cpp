@@ -658,7 +658,7 @@ static void pressedKeyPicker(int x, int y) {
 static void setTilt(bool on) {
   tiltOn = on;
   tiltRef = tiltReading();
-  if (!on) synthSetTone(1);
+  if (!on) { synthSetTone(1); midiControl(1, 127); }  // open again, here and in anything following CC 1
 }
 
 static void pressedSettings(int x, int y) {
@@ -928,11 +928,11 @@ void uiTick() {
       repeatAt = millis();
       if (f.zone == Z_TIME) { nudgeTime(f.idx); dirty = true; } else nudgeTempo(f.idx);
     }
-  if (tiltOn) {  // tilting either way from where it was closes the filter; mod wheel to the MIDI side too
+  if (tiltOn) {  // tilting either way from where it was closes the filter. CC 1 follows the same way: 127 open, 0 closed
     static int sent = -1;
     const float amount = constrain((fabsf(tiltReading() - tiltRef) - 4) / 30, 0.f, 1.f);
     const int level = lroundf(amount * 64);
-    if (level != sent) { sent = level; synthSetTone(1 - amount); midiControl(1, uint8_t(amount * 127)); }
+    if (level != sent) { sent = level; synthSetTone(1 - amount); midiControl(1, uint8_t(lroundf((1 - amount) * 127))); }
   }
   static uint32_t clockShown = 0;
   if ((screen == CLOCK || screen == MENU) && millis() - clockShown >= 1000) { clockShown = millis(); dirty = true; }
