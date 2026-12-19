@@ -22,6 +22,26 @@ static uint32_t drumOffAt[DRUM_COUNT];  // millis, 0 = not sounding
 SemaphoreHandle_t usbLock;
 static QueueHandle_t outbox, inbox;
 
+// What USB did, for finding out why it stops: events with their time, and how many packets went or were refused
+static struct { uint32_t at; uint8_t what; } usbEvents[16];
+static volatile int usbEventCount = 0;
+static volatile uint32_t sentOk = 0, sentFailed = 0, lastFailAt = 0;
+static void noteEvent(uint8_t what) { const int i = usbEventCount++ % 16; usbEvents[i] = {millis(), what}; }
+static void onUsb(void*, esp_event_base_t base, int32_t id, void*) { noteEvent(base == ARDUINO_USB_EVENTS ? id : 10 + id); }
+
+void midiUsbReport() {
+  static const char* NAMES[] = {"started", "stopped", "suspend", "resume"};
+  Serial.printf("usb: up %lus, midi sent %lu, refused %lu (last %lus ago), mounted %d, suspended %d\n", millis() / 1000,
+                (unsigned long)sentOk, (unsigned long)sentFailed, lastFailAt ? (millis() - lastFailAt) / 1000 : 0,
+                tud_mounted(), tud_suspended());
+  const int n = usbEventCount;
+  for (int k = max(0, n - 16); k < n; k++) {
+    const auto& e = usbEvents[k % 16];
+    if (e.what < 4) Serial.printf("  %lus %s\n", e.at / 1000, NAMES[e.what]);
+    else Serial.printf("  %lus serial event %d\n", e.at / 1000, e.what - 10);
+  }
+}
+
 static int sizeOf(uint8_t status) { return status >= 0xF8 ? 1 : (status & 0xF0) == 0xC0 || (status & 0xF0) == 0xD0 ? 2 : 3; }
 
 static void sender(void*) {
@@ -32,7 +52,7 @@ static void sender(void*) {
     int n = 0;
     xSemaphoreTake(usbLock, portMAX_DELAY);
     while (got) {
-      usbMidi.writePacket(&p);
+      if (usbMidi.writePacket(&p)) sentOk++; else { sentFailed++; lastFailAt = millis(); }
       const int size = sizeOf(p.byte1);
       if (n + size <= int(sizeof ble)) { ble[n++] = p.byte1; if (size > 1) ble[n++] = p.byte2; if (size > 2) ble[n++] = p.byte3; }
       got = n < int(sizeof ble) - 3 && xQueueReceive(outbox, &p, 0);
@@ -47,6 +67,8 @@ static void sender(void*) {
 }
 
 void midiBegin() {
+  USB.onEvent(onUsb);
+  Serial.onEvent(onUsb);
   usbLock = xSemaphoreCreateMutex();
   outbox = xQueueCreate(64, sizeof(midiEventPacket_t));
   inbox = xQueueCreate(64, sizeof(MidiIn));

@@ -47,6 +47,13 @@ static void command(String s) {
     delay(300);
     ESP.restart();
   }
+  if (s == "usb") {
+    static const char* WHY[] = {"unknown", "power on", "external", "software", "panic", "interrupt watchdog", "task watchdog",
+                                "watchdog", "deep sleep", "brownout", "sdio"};
+    const int r = esp_reset_reason();
+    Serial.printf("last start: %s\n", r < 11 ? WHY[r] : "other");
+    return midiUsbReport();
+  }
   if (s == "stats") {
     SynthStats st = synthStats();
     Serial.printf("audio worst %luus of %luus, peak %.2f, heap %lu, psram %lu\n", (unsigned long)st.worstUs,

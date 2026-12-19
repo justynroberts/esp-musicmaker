@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 void midiBegin();
+void midiUsbReport();  // console "usb": uptime, MIDI sent and refused, recent USB events
 extern SemaphoreHandle_t usbLock;  // hold it to use Serial: USB must not be written from two tasks at once
 void midiNoteOn(uint8_t note, float level, bool bass);  // level as the synth takes it
 void midiNoteOff(uint8_t note);
