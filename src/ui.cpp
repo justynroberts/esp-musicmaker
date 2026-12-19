@@ -81,7 +81,11 @@ static Sequence& song() { return songs[slot]; }
 static Key& key() { return song().key; }
 
 // How a chord is played: one of the three plain ways, a ready-made pattern, or one of your own
-static constexpr int PLAIN = PATTERNED, MINE = PLAIN + PATTERNS_MADE, MINE_COUNT = 4, WAYS = MINE + MINE_COUNT;
+static constexpr int PLAIN = PATTERNED, MINE = PLAIN + PATTERNS_MADE, MINE_COUNT = 8, WAYS = MINE + MINE_COUNT;
+// More than fit on one screen: a page of 12 ways, or 8 beats, at a time
+static constexpr int WAYS_PAGE = 12, BEATS_PAGE = 8;
+static int wayPage = 0, beatPage = 0;
+static int pagesOf(int n, int per) { return (n + per - 1) / per; }
 static Pattern mine[MINE_COUNT];
 static int way = CHORD;
 static int halfShown = 0;
@@ -284,6 +288,8 @@ static void go(Screen s) {
   preset = -1;
   screen = s;
   confirming = nullptr;
+  if (s == PATTERNS) wayPage = way / WAYS_PAGE;
+  if (s == BEAT) beatPage = song().beat / BEATS_PAGE;
   typePageLatched = false;
   if (s == PLAY || s == SEQ) home = s;
   if (s == SEQ) cursor = song().length() || songRunning() ? -1 : 0;
@@ -416,11 +422,12 @@ static void pressedBeat(Finger& f, int x, int y) {
     const int i = x * 6 / SCREEN_W;
     if (i == 0) go(home);
     if (i == 1) seqToggle();
+    if (i == 2 || i == 3) beatPage = (beatPage + 1) % pagesOf(BEATS, BEATS_PAGE);
     return;
   }
   for (int i = 0; i < 3; i += 2) if (beatTempoRect(i).has(x, y)) { f.zone = Z_TEMPO; f.idx = i - 1; nudgeTempo(f.idx); }
   if (beatTempoRect(3).has(x, y)) tapTempo();
-  for (int i = 0; i < BEATS; i++) if (padRect(i).has(x, y)) {
+  for (int i = beatPage * BEATS_PAGE; i < min(BEATS, (beatPage + 1) * BEATS_PAGE); i++) if (padRect(i % BEATS_PAGE).has(x, y)) {
     song().beat = i;
     changed();
     if (!seqClock.running) seqStart(slot, true);  // just the drums, which carry on so that you can play over them
@@ -453,6 +460,7 @@ static void pressedPatterns(Finger& f, int x, int y) {
     const int i = x * 6 / SCREEN_W;
     if (i == 0) return go(home);
     if (i == 1) { if (seqClock.running) seqStop(); else if (song().length()) seqStart(slot); else tryPattern(); }
+    if (i == 2 || i == 3) wayPage = (wayPage + 1) % pagesOf(WAYS, WAYS_PAGE);
     if (i >= 4 && way >= MINE) return editPattern(way);
     if (i >= 4 && way >= PLAIN && freeMine() >= 0) {  // change a copy
       const int to = freeMine();
@@ -462,7 +470,7 @@ static void pressedPatterns(Finger& f, int x, int y) {
     }
     return;
   }
-  for (int i = 0; i < WAYS; i++) if (menuRect(i).has(x, y)) {
+  for (int i = wayPage * WAYS_PAGE; i < min(WAYS, (wayPage + 1) * WAYS_PAGE); i++) if (menuRect(i % WAYS_PAGE).has(x, y)) {
     const bool blank = i >= MINE && mine[i - MINE].empty();
     changed();
     if (blank) return editPattern(i);
@@ -1145,10 +1153,20 @@ static void drawPendulum() {
   text(std::to_string(song().bpm), 68, 124, large, PAPER);
 }
 
+// Which page of how many, in the middle of the bar, with an arrow: tapping there turns the page
+static void drawPager(int page, int pages) {
+  const std::string t = std::to_string(page + 1) + " / " + std::to_string(pages);
+  const int w = textWidth(t, small), x = 160 - (w + 14) / 2;
+  text(t, x, 14, small, PAPER, LEFT);
+  const float ax = x + w + 8;
+  line(ax, 10, ax + 4, 14, 1.6f, VOLT);
+  line(ax + 4, 14, ax, 18, 1.6f, VOLT);
+}
+
 // The pattern as a grid, a row for each drum it uses, with the sixteenth being played picked out
 static void drawBeatTile(int b) {
   const Beat& beat = BEAT_LIST[b];
-  const Rect r = padRect(b);
+  const Rect r = padRect(b % BEATS_PAGE);
   const bool on = song().beat == b;
   frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : CAP);
   text(beat.name, midX(r), r.y + 60, small, on ? INK : PAPER);
@@ -1174,7 +1192,7 @@ static int patternCell() { return playingSixteenth() % CELLS; }
 
 // How a chord is played, as a tile: a line for each note, as long as it lasts
 static void drawWayTile(int w) {
-  const Rect r = menuRect(w);
+  const Rect r = menuRect(w % WAYS_PAGE);
   const bool on = way == w;
   const uint32_t c = on ? INK : PAPER;
   const Pattern* p = patternOf(w);
@@ -1204,10 +1222,10 @@ static void drawPlayhead() {
 
 // The display: the only part that animates
 static Rect viewRect() {
-  if (screen == PATTERNS) return menuRect(way);
+  if (screen == PATTERNS) return menuRect(way % WAYS_PAGE);
   if (screen == PATTERN_EDIT) return playheadRect();
   if (screen == STAGE) return {0, 0, SCREEN_W, SCREEN_H};
-  if (screen == BEAT) return padRect(song().beat);
+  if (screen == BEAT) return padRect(song().beat % BEATS_PAGE);
   if (pads && screen != SEQ_SETUP) return {0, BAR_H, SCREEN_W, PADS_Y - BAR_H - 2};
   return {0, BAR_H, GRID_X - 2, KEYS_Y - BAR_H - 2};
 }
@@ -1215,8 +1233,8 @@ static void drawView() {
   if (screen == PLAY) drawChordView();
   if (screen == SEQ) drawSteps();
   if (screen == SEQ_SETUP) drawPendulum();
-  if (screen == BEAT) drawBeatTile(song().beat);
-  if (screen == PATTERNS) drawWayTile(way);
+  if (screen == BEAT && song().beat / BEATS_PAGE == beatPage) drawBeatTile(song().beat);
+  if (screen == PATTERNS && way / WAYS_PAGE == wayPage) drawWayTile(way);
   if (screen == PATTERN_EDIT) drawPlayhead();
   if (screen == STAGE) drawStage();
 }
@@ -1225,9 +1243,9 @@ static bool viewMoving() {
   if (screen == PLAY) return hasShown && chordViewMoving(sounding());
   if (screen == STAGE) return sounding() || seqClock.running || chordViewMoving(false);
   if (screen == SEQ) return songRunning() && playing == slot;
-  if (screen == PATTERNS) return songRunning() && way >= PLAIN;
+  if (screen == PATTERNS) return songRunning() && way >= PLAIN && way / WAYS_PAGE == wayPage;  // only if it's on this page
   if (screen == PATTERN_EDIT) return seqClock.running;
-  if (screen == BEAT) return seqClock.running && song().beat && playing == slot;
+  if (screen == BEAT) return seqClock.running && song().beat && playing == slot && song().beat / BEATS_PAGE == beatPage;
   return screen == SEQ_SETUP && (seqClock.running || (tempoTouched && millis() - tempoTouched < 4200));
 }
 
@@ -1401,7 +1419,8 @@ static void drawBeats() {
   const Rect tap = beatTempoRect(3);
   keycap(tap, KEY_LIGHT, false);
   text("tap", midX(tap), midY(tap) - 2, medium, INK);
-  for (int i = 0; i < BEATS; i++) drawBeatTile(i);
+  for (int i = beatPage * BEATS_PAGE; i < min(BEATS, (beatPage + 1) * BEATS_PAGE); i++) drawBeatTile(i);
+  drawPager(beatPage, pagesOf(BEATS, BEATS_PAGE));
 }
 
 static void drawPatterns() {
@@ -1409,7 +1428,8 @@ static void drawPatterns() {
   drawPlayStop(80, true);
   const bool canEdit = way >= MINE || (way >= PLAIN && freeMine() >= 0);
   text(way >= MINE || way < PLAIN ? "edit" : "edit a copy", 266, 14, small, canEdit ? PAPER : RULE);
-  for (int i = 0; i < WAYS; i++) drawWayTile(i);
+  for (int i = wayPage * WAYS_PAGE; i < min(WAYS, (wayPage + 1) * WAYS_PAGE); i++) drawWayTile(i);
+  drawPager(wayPage, pagesOf(WAYS, WAYS_PAGE));
 }
 
 static void drawPatternEdit() {
@@ -1639,7 +1659,11 @@ bool uiBegin() {
     const String name = String("mine") + i;
     if (prefs.isKey(name.c_str())) fromText(prefs.getString(name.c_str()).c_str(), mine[i]);
   }
-  way = prefs.getUChar("mode", CHORD) % WAYS;
+  way = prefs.getUChar("mode", CHORD);
+  const int madeThen = prefs.isKey("ways") ? prefs.getUChar("ways") : 5;  // yours come after the ready-made ones,
+  if (way >= PLAIN + madeThen) way += PATTERNS_MADE - madeThen;            // so they move when more are added
+  if (madeThen != PATTERNS_MADE) { prefs.putUChar("mode", way); prefs.putUChar("ways", PATTERNS_MADE); }  // both, or it moves twice
+  way %= WAYS;
   sound = Sound(prefs.getUChar("sound", WARM) % SOUND_COUNT);
   motion = prefs.getBool("motion", true);
   midiSetEnabled(prefs.getBool("midiOut", true));

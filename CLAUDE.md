@@ -70,6 +70,10 @@ shapes) and `chordview` (the animated ring) only draw.
   `player` and `midifile` both use it. `playerClock` keeps them to the song's or beat's bars; with neither running, the player
   counts for itself from the moment the chord is pressed. `playerSet` only flags the new chord and `playerTick` acts on it, so
   that the clock has moved on first. The way of playing (`way` in `ui`) is a setting of the board, not part of a song.
+- **Patterns and beats are indexes**: a song stores its beat as an index into `BEAT_LIST`, and the saved way as an index
+  into plain ways, then `PATTERN_LIST`, then your own. Add new ones at the end of their list. The `ways` pref records how
+  many ready-made patterns there were, so your own move along when more are added. Both screens show a page at a time
+  (12 ways, 8 beats); the middle of the bar turns the page.
 - MIDI files hold plain chords unless the user picks "as played" (strum, arpeggio or pattern) when saving to a card.
 - `uiTick` runs the sequence clock and must come before `playerTick`, so a new step restarts the arpeggio.
 - **Borrowed chords**: a `Step` has a `shift` (-1/+1) that moves its root off the scale (`b7`, `#4` in the notation), and

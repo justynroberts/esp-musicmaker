@@ -1,5 +1,6 @@
 // MIT License - Copyright (c) fintonlabs.com
 #include <Arduino.h>
+#include "tusb.h"
 #include "board.h"
 #include "library.h"
 #include "midiout.h"
@@ -39,7 +40,13 @@ static void command(String s) {
                   tiltReading(), c.year, c.month, c.day, c.hour, c.minute, c.second, ok ? "" : " (not set)");
     return;
   }
-  if (s == "reboot") { Serial.flush(); delay(50); ESP.restart(); }
+  if (s == "reboot") {  // leave the bus first: restarting while still attached can leave the Mac holding a dead device
+    Serial.flush();
+    delay(50);
+    tud_disconnect();
+    delay(300);
+    ESP.restart();
+  }
   if (s == "stats") {
     SynthStats st = synthStats();
     Serial.printf("audio worst %luus of %luus, peak %.2f, heap %lu, psram %lu\n", (unsigned long)st.worstUs,

@@ -25,11 +25,16 @@ std::string toText(const Pattern& p);
 bool fromText(const std::string& s, Pattern& p);
 
 struct NamedPattern { const char* name; Pattern pattern; };
-constexpr int PATTERNS_MADE = 5;
+constexpr int PATTERNS_MADE = 10;  // new ones go at the end: a saved choice is an index into this list
 static const NamedPattern PATTERN_LIST[PATTERNS_MADE] = {
     {"pulse", {{"x.x.x.x.x.x.x.x.", "", "", "", "", "x-------x-------"}}},
     {"offbeat", {{"..x-..x-..x-..x-", "", "", "", "", "x-..x-..x-..x-.."}}},
     {"piano", {{"x-.x-.x-..x-.x-.", "", "", "", "", "x-----x---x-----"}}},
     {"drift", {{"", "..........x-----", "......x---------", "...x------------", "x---------------", "x---------------"}}},
     {"trance", {{"x.xx.xx.x.xx.xx.", "", "", "", "", "..x-..x-..x-..x-"}}},
+    {"house piano", {{"......x.........", ".x.x....x..x..x.", ".x.x....x..x..x.", ".x.x....x..x..x.", ".x.x....x..x..x.", "x.....x...x..x.."}}},
+    {"stabs", {{"x..x..x...x..x..", "", "", "", "", "x.......x......."}}},
+    {"skank", {{"..x...x...x...x.", "", "", "", "", "x-----..x-----.."}}},
+    {"ballad", {{"", "......x-......x-", "....x---....x---", "..x-----..x-----", "x-------x-------", "x---------------"}}},
+    {"gallop", {{"x.xxx.xxx.xxx.xx", "", "", "", "", "x---x---x---x---"}}},
 };

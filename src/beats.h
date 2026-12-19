@@ -19,7 +19,7 @@ struct Beat {
   }
 };
 
-constexpr int BEATS = 8;
+constexpr int BEATS = 16;  // new ones go at the end: songs keep the index
 static const Beat BEAT_LIST[BEATS] = {
     {"off", 0, {}},
     {"pop", 0, {"x-------x-x-----", "----x-------x---", nullptr, "x-o-x-o-x-o-x-o-"}},
@@ -31,4 +31,12 @@ static const Beat BEAT_LIST[BEATS] = {
     {"slow", 0, {"x---------------x-----x-------o-", nullptr, nullptr, "x---o---x---o---x---o---x---o---", nullptr,
                  "--------x---------------x-------"}},
     {"bossa", 0, {"x--ox--ox--ox--o", nullptr, nullptr, "o-o-o-o-o-o-o-o-", nullptr, "x--x--x---x--x--"}},
+    {"four", 0, {"x---x---x---x---"}},
+    {"minimal", 0, {"x---x---x---x---", nullptr, nullptr, "--o---o---o---o-", nullptr, "------x-------xo"}},
+    {"techno", 0, {"x---x---x---x---", nullptr, "----x-------x---", "oooooooooooooooo", "--x---x---x---x-"}},
+    {"disco", 0, {"x---x---x---x---", "----x-------x---", nullptr, "xo-oxo-oxo-oxo-o", "--x---x---x---x-"}},
+    {"rock", 0, {"x-------x-x-----", "----x-------x---", nullptr, "x-x-x-x-x-x-x-x-"}},
+    {"breaks", 0, {"x-x-------xx----", "----x--o-o--x--o", nullptr, "x-x-x-x-x-x-x-x-"}},
+    {"dembow", 0, {"x---x---x---x---", "---x--x----x--x-", nullptr, "o-o-o-o-o-o-o-o-"}},
+    {"shuffle", 33, {"x-----x-x-------", "----x-------x---", nullptr, "x-oxx-oxx-oxx-ox"}},
 };
