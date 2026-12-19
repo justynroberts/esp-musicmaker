@@ -74,7 +74,7 @@ static void chords(const char* want, const Sequence& q) {
   std::string got;
   for (int i = 0; i < q.length(); i++) {
     const Step& st = q.steps[i];
-    got += st.kind == PLAY_CHORD ? chordName(buildChord(q.key, st.degree, st.type, st.exts), q.key) : st.kind == HOLD ? "-" : "r";
+    got += st.kind == PLAY_CHORD ? chordName(chordOf(q.key, st), q.key) : st.kind == HOLD ? "-" : "r";
     got += ' ';
   }
   TEST_ASSERT_EQUAL_STRING(want, got.c_str());
@@ -119,12 +119,19 @@ void test_bad_text_is_refused() {
 }
 void test_presets_are_the_chords_they_claim() {
   for (auto& p : PRESETS) {
+    TEST_ASSERT_NOT_NULL_MESSAGE(p.name, "a group is short of presets");
     Sequence q = p.build(0);
     TEST_ASSERT_TRUE_MESSAGE(q.length() >= 4, p.name);
   }
   chords("Am F C G ", PRESETS[0].build(9));
   chords("C Dm7 G7 Cmaj7 ", [] { Sequence q; parseSteps("1 27 57 1j", q); return q; }());
-  chords("Dm7 G7 Cmaj7 Fmaj7 Bm7b5 E7 Am7 - ", PRESETS[11].build(9));
+  chords("C Bb F C ", PRESETS[6].build(0));                     // hero: bVII
+  chords("Ab Bb C - ", PRESETS[7].build(0));                    // victory: bVI bVII I
+  chords("Am Bb Am - ", PRESETS[8].build(9));                   // sinister: Phrygian bII
+  chords("Am D#dim Am D#dim ", PRESETS[16].build(9));           // tritone
+  chords("Fmaj7 E7 Am7 Gm7 ", PRESETS[2 * PRESETS_PER_GROUP + 11].build(0));  // neo soul
+  chords("C C7 F Fm C Am Dm7 G7 ", PRESETS[2 * PRESETS_PER_GROUP + 13].build(0));  // gospel
+  chords("Dm7 G7 Cmaj7 Fmaj7 Bm7b5 E7 Am7 - ", PRESETS[PRESETS_PER_GROUP + 5].build(9));
 }
 void test_midi_bytes() {
   Sequence q;

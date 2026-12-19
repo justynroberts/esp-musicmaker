@@ -143,7 +143,7 @@ static const void* confirming = nullptr;  // what a second tap would overwrite
 static const char CLEAR = 0, REPLACE = 0, WIPE = 0;
 static uint32_t tempoTouched = 0;   // the pendulum swings for a few seconds after a tempo change
 
-static int group = 0, preset = -1;
+static int group = 0, groupPage = 0, preset = -1;
 static const char* STYLE_NAMES[] = {"pop", "soul", "dream", "film"};
 static Style style = POP;
 static int ideaCount = 4;
@@ -607,13 +607,18 @@ static void pressedSongs(int x, int y) {
   if (y < BAR_H) {
     const int i = x * 6 / SCREEN_W;
     if (i == 0) return go(MENU);
-    if (i >= 1 && i <= 3) { group = i - 1; confirming = nullptr; if (playing == PREVIEW) seqStop(); }
+    if (i >= 1 && i <= 3) {  // a new group opens at its first page; its own name again turns the page
+      groupPage = group == i - 1 ? (groupPage + 1) % PRESET_PAGES : 0;
+      group = i - 1;
+      confirming = nullptr;
+      if (playing == PREVIEW) seqStop();
+    }
     if (i >= 4 && preset >= 0) adopt(Sequence(songs[PREVIEW]), &REPLACE);
     return;
   }
-  for (int i = 0; i < PRESETS_PER_GROUP; i++) if (songRect(i).has(x, y)) {
+  for (int i = 0; i < PRESETS_PAGE; i++) if (songRect(i).has(x, y)) {
     confirming = nullptr;
-    const int p = group * PRESETS_PER_GROUP + i;
+    const int p = group * PRESETS_PER_GROUP + groupPage * PRESETS_PAGE + i;
     if (preset == p) return seqStop();
     if (seqClock.running) seqStop();
     preset = p;
@@ -1127,7 +1132,7 @@ static void drawSteps() {
     }
     const int x = midX(r), y = midY(r);
     if (st.kind == PLAY_CHORD) {
-      const Chord c = buildChord(q.key, st.degree, st.type, st.exts);
+      const Chord c = chordOf(q.key, st);
       const std::string suffix = suffixOf(c, q.key);
       text(rootName(c, q.key), x, y - 8, medium, ink);
       if (textWidth(suffix, small) <= r.w) text(suffix, x, y + 9, small, ink);  // rare stacks don't fit
@@ -1384,7 +1389,7 @@ static std::string chordList(const Sequence& q, int& i, int width) {
   for (; i < q.length(); i++) {
     const Step& st = q.steps[i];
     if (st.kind != PLAY_CHORD) continue;
-    const std::string more = s + (s.empty() ? "" : "  ") + chordName(buildChord(q.key, st.degree, st.type, st.exts), q.key);
+    const std::string more = s + (s.empty() ? "" : "  ") + chordName(chordOf(q.key, st), q.key);
     if (textWidth(more, small) > width) break;
     s = more;
   }
@@ -1394,10 +1399,12 @@ static std::string chordList(const Sequence& q, int& i, int width) {
 static void drawSongs() {
   drawMenuIcon();
   for (int i = 0; i < PRESET_GROUPS; i++) barText(1 + i, 6, PRESET_GROUP_NAMES[i], group == i ? VOLT : PAPER);
+  for (int d = 0; d < PRESET_PAGES; d++)  // which page of the open group, under its name
+    dot(midX(barRect(1 + group, 6)) + (d - 1) * 8, 25, 1.6f, d == groupPage ? VOLT : MUTED);
   text(confirming == &REPLACE ? std::string("replace ") + char('A' + slot) + "?" : "use this", 266, 14, small,
        preset < 0 ? RULE : confirming == &REPLACE ? VOLT : PAPER);
-  for (int i = 0; i < PRESETS_PER_GROUP; i++) {
-    const int p = group * PRESETS_PER_GROUP + i;
+  for (int i = 0; i < PRESETS_PAGE; i++) {
+    const int p = group * PRESETS_PER_GROUP + groupPage * PRESETS_PAGE + i;
     const Rect r = songRect(i);
     const bool on = preset == p;
     const Sequence q = PRESETS[p].build(key().tonic);
@@ -1474,7 +1481,7 @@ static void drawGenerate() {
     frame.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 6, on ? VOLT : kept ? KEY_LIGHT : CAP);
     if (kept) dot(r.x + r.w - 9, r.y + 9, 3, on ? INK : VOLT);
     if (st.kind == HOLD) { line(r.x + 10, midY(r), r.x + r.w - 11, midY(r), 2, ink); continue; }
-    const Chord c = buildChord(q.key, st.degree, st.type, st.exts);
+    const Chord c = chordOf(q.key, st);
     const std::string root = rootName(c, q.key), suffix = suffixOf(c, q.key);
     if (ideaCount > 4) {
       const lgfx::VLWfont& font = textWidth(root + suffix, medium) < r.w - 10 ? medium : small;
